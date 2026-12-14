@@ -1,11 +1,9 @@
 > 状态：**已实现并合入 v0.2.0（2026-10-30）**。作者：tavern-architect。
-> 依据：官方 `SPEC_V3`（Character Card V3）；现有代码逐行读过的结果（`src/prompt.ts` / `src/store.ts` / `src/index.ts` / `client/card-schema.ts`）；
-> `docs/DEVELOPMENT.md` §二/§三/§九；`06-tmp/aiwu-survey/host.md`（31 条风险）；
-> `06-tmp/tavern-study/REPORT.md`（四家社区实现源码对照 + 宿主实跑，1320 行）。
+> 依据：官方 `SPEC_V3`（Character Card V3）；现有代码逐行读过的结果（`src/prompt.ts` / `src/store.ts` / `src/index.ts` / `client/card-schema.ts`）。
 >
 > **本文两批都已交付**：
 > - **第一批**：§1 存储形态、§2 旧格式迁移、§3 L1 组装、§3.5 宏、§3.8 宿主插值、§5 长度策略、§6 风险回归、§7 验收清单、§8 实现清单、§9 决策记录。
-> - **第二批**：§4 世界书注入算法——已按 `REPORT.md` §4.3 定稿（13 个待定点全部收口，含 `selectiveLogic` 四值、稳定哈希 `probability`、Unicode 整词边界、预算 12 条 / 6000 字）。
+> - **第二批**：§4 世界书注入算法——已定稿（13 个待定点全部收口，含 `selectiveLogic` 四值、稳定哈希 `probability`、Unicode 整词边界、预算 12 条 / 6000 字）。
 >
 > **落地后的自检**：`verify-tavern` 171 项 + `verify-import` 47 + `verify-session` 94 + `verify-host` 19，全部串在 `npm run build` 里。
 >
@@ -804,7 +802,7 @@ if (!Object.hasOwn(variables, name)) {
 ## 4. 世界书注入（✅ 已按调研报告定稿）
 
 > **本节现在只定"骨架与硬约束"，算法细节一律 `⏳待调研`。**
-> 等 `tavern-researcher` 的 `06-tmp\tavern-study\REPORT.md`（四家社区插件源码阅读）到位后补完。
+> 等四家社区插件源码对照到位后补完。
 > 已知线索：`dsh-universal-worldbook` 主打"请求级一次性注入、不污染上下文"——说明"注入会不会污染/累积"是真坑。
 
 ### 4.1 已确定的硬约束（不依赖调研，先钉死）
@@ -858,7 +856,7 @@ export function selectLoreEntries(
 
 ### 4.3 决策点（✅ 已按调研报告 §4.3 定稿）
 
-报告落盘：`06-tmp/tavern-study/REPORT.md`（1320 行，四家源码逐读 + 宿主实跑）。
+依据：四家社区实现源码对照 + 宿主实跑。
 
 | # | 决策点 | 定稿 | 依据 |
 |---|---|---|---|
@@ -1124,7 +1122,6 @@ export function selectLoreEntries(
 ### 7.1 构建与类型（写代码后第一道门）
 
 ```powershell
-cd D:\CODEX\deepseek-work\01-projects\dsh-ai-with-u
 npm run build:host
 # 期望：无输出（或只有 tsc 的 0 error 摘要），$LASTEXITCODE -eq 0
 ```
@@ -1296,7 +1293,7 @@ Copy-Item "$d\card.v1.bak.json" "$d\card.json" -Force
 | **P0-5** | 宿主 interpolate 会抛错（调研） | ✅ 四段全 interpolate:false + 自写宏层（未知宏原样保留）；erify-host 加防回归断言（§3.8） |
 | **P0-6** | 世界书/时间差段位 | ✅ iwu:lore=10300、iwu:clock=10350，易变段垫底 |
 
-**世界书 13 个决策点已在 §4.3 定稿**（依据 `06-tmp/tavern-study/REPORT.md`）。实现上全部集中在 `src/tavern.ts` 的 `LORE_DEFAULTS` 与 `selectLoreEntries`，改默认值只改一处。
+**世界书 13 个决策点已在 §4.3 定稿**。实现上全部集中在 `src/tavern.ts` 的 `LORE_DEFAULTS` 与 `selectLoreEntries`，改默认值只改一处。
 
 ---
 

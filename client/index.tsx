@@ -207,7 +207,8 @@ function readBindingRows(rows: unknown[]): Record<string, string> {
   const out: Record<string, string> = {}
   for (const item of rows) {
     if (typeof item !== 'object' || item === null) continue
-    const row = item as { sessionId?: unknown; name?: unknown; character?: unknown }
+    const row = item as { sessionId?: unknown; name?: unknown; character?: unknown; dead?: unknown }
+    if (row.dead === true) continue
     const key = typeof row.sessionId === 'string' ? row.sessionId : ''
     const name = typeof row.name === 'string' ? row.name : typeof row.character === 'string' ? row.character : ''
     if (key !== '' && name !== '') out[key] = name
@@ -1808,17 +1809,17 @@ function CharacterDetailView(props: {
             只是原先只画在「日记」tab 里，详情页看不到。
           */}
           <div className="awu-heroMeta">
-            {relation !== undefined && relation.baseline !== '' && (
+            {detail.relation?.baseline !== undefined && detail.relation.baseline !== '' && (
               /* title 挂 relation.note：这句话解释了「起点 ≠ 当前档」，以前它是个零引用死键 */
               <span className="awu-heroMetaItem" data-role="relation" title={t('relation.note')}>
                 {t('relation.baselineShort')}
-                <b>{relation.baseline}</b>
+                <b>{detail.relation.baseline}</b>
               </span>
             )}
-            {(relation?.lastActive ?? detail.session?.last_ts ?? '') !== '' && (
+            {(detail.session?.last_ts ?? '') !== '' && (
               <span className="awu-heroMetaItem" data-role="active">
                 {t('detail.lastActive')}
-                <b>{relativeDay(String(relation?.lastActive ?? detail.session?.last_ts ?? ''), t)}</b>
+                <b>{relativeDay(String(detail.session?.last_ts ?? ''), t)}</b>
               </span>
             )}
           </div>
@@ -2073,7 +2074,7 @@ function DiaryView(props: {
         </div>
       ) : (
         /* 记忆回顾：搜索 / 按月折叠 / 导出 markdown（纯前端，见 diary-review.tsx） */
-        <DiaryReview name={entry.name} entries={entry.diary} t={t} onEdit={onEdit} />
+        <DiaryReview key={entry.name} name={entry.name} entries={entry.diary} t={t} onEdit={onEdit} />
       )}
 
       {/* 维护：全新开始 / 彻底重置。标题用 `diary.actions`（「维护」）——
@@ -2483,6 +2484,8 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
    * - `bindings`：`sessionId → 角色名`，只影响列出的会话；没列出的继续用全局。
    */
   const [sessionId, setSessionId] = useState('')
+  /** 宿主对当前会话的最终决议来源（session/global/none）；none 表示绑定已失效且不回退全局。 */
+  const [sessionSource, setSessionSource] = useState('')
   const [bindings, setBindings] = useState<Record<string, string>>({})
 
   /**
@@ -2692,8 +2695,8 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
   // 面板本身也要有焦点语义：打开时把焦点送进去、Tab 不跑回宿主、关闭后还回触发按钮。
   // 编辑器/弹层打开时它们的陷阱会压在栈顶，这里不用额外处理。
   useRestoreFocus(open)
-  useInitialFocus(panelRef, open)
-  useFocusTrap(panelRef, open)
+  useInitialFocus(panelRef, panelPresence.mounted)
+  useFocusTrap(panelRef, panelPresence.mounted)
 
   /**
    * 面板动效期去模糊（契约 §2.1 的 `data-still`）。
@@ -2821,6 +2824,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
 
   // -------------------------------------------------------- 数据
   const reload = useCallback(async (): Promise<void> => {
+    const requestSession = sinkSessionId
     try {
       const [chars, ov] = await Promise.all([
         fetchCharacters(),
@@ -2828,13 +2832,15 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
         // sink 还没就绪时原样按空串发（宿主回显空 → 界面走「当前会话不可识别」降级）。
         fetchOverview(sinkSessionId).catch(() => undefined),
       ])
-      if (!aliveRef.current) return
+      if (!aliveRef.current || sessionIdRef.current !== requestSession) return
       setList(chars)
       if (ov !== undefined) {
         setOverview(ov)
         setActive(ov.active ?? { enabled: false })
         // 会话绑定：老宿主没有这几个字段 → 空串 / 空表（界面自动退化成只用全局）
         setSessionId(typeof ov.sessionId === 'string' ? ov.sessionId : '')
+        const source = (ov.bindings as { effective?: { source?: unknown } } | undefined)?.effective?.source
+        setSessionSource(typeof source === 'string' ? source : '')
         setBindings(readBindings(ov.bindings))
         // 纪律包档位：宿主回显什么就信什么，老宿主没这个字段 → 不动（保留本地镜像/缺省）
         const level = readDisciplineLevel(ov.discipline)
@@ -2952,13 +2958,14 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
     // 页面在后台（切走标签页 / 面板被遮住）：这一轮什么都不会被看到，直接不请求。
     // 回到前台时 panel 的 focus 监听会补一次刷新，不会漏数据。
     if (typeof document !== 'undefined' && document.hidden) return
+    const requestSession = sinkSessionId
     try {
       const [chars, ov] = await Promise.all([
         fetchCharacters(),
         // 同 reload：带上「面板所在会话」，5 秒轮询也要按会话视角刷新绑定 / 预设
         fetchOverview(sinkSessionId).catch(() => undefined),
       ])
-      if (!aliveRef.current) return
+      if (!aliveRef.current || sessionIdRef.current !== requestSession) return
       // 5 秒轮询：数据没变就别 setState（否则整棵树每 5 秒白重渲染一次）。
       // 签名必须覆盖**整份 overview 的会话相关部分**（active / bindings / stats / preset）：
       // 漏了的话 stats 页与绑定徽标在轮询路径上永远不更新（2026-11-01 审查低危项）。
@@ -2991,6 +2998,8 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
         setOverview(ov)
         setActive(ov.active ?? { enabled: false })
         setSessionId(typeof ov.sessionId === 'string' ? ov.sessionId : '')
+        const source = (ov.bindings as { effective?: { source?: unknown } } | undefined)?.effective?.source
+        setSessionSource(typeof source === 'string' ? source : '')
         setBindings(readBindings(ov.bindings))
         const level = readDisciplineLevel(ov.discipline)
         if (level !== undefined) setDisciplineLevel(level)
@@ -3209,7 +3218,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
     const liveTarget = live && (targetName === undefined || targetName === liveName)
     setBusy(true)
     dismissNotice()
-    void setInteractionMode(next, targetName)
+    void setInteractionMode(next, targetName, sessionId)
       .then(result => {
         const scope = result.scope ?? 'session'
         if (scope === 'global') {
@@ -3292,7 +3301,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
       // 改写成功要给一句反馈：原来只 `dismissNotice()` 就静默关层，用户看不出来存没存住。
       // `diary.editDone` 这个 key 字典里早就有（zh/en 各一条）但一直是零引用，正好用上。
       showNotice(t('diary.editDone'), 'ok')
-      return reload()
+      return reload().then(() => (detailName === '' ? undefined : loadDetail(detailName)))
     }).catch((error: unknown) => {
       setDialogError(errorText(error))
     }).finally(() => { if (aliveRef.current) setBusy(false) })
@@ -3314,7 +3323,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
           : t('forget.none'),
         'ok',
       )
-      return reload()
+      return reload().then(() => (detailName === '' ? undefined : loadDetail(detailName)))
     }).catch((error: unknown) => {
       setDialogError(errorText(error))
     }).finally(() => { if (aliveRef.current) setBusy(false) })
@@ -3330,7 +3339,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
       setDialog('')
       if (scope === 'session') showNotice(t('reset.sessionDone', { n: result.diaryKept ?? 0 }), 'ok')
       else showNotice(t('reset.allDone', { n: result.diaryRemoved ?? 0 }), 'ok')
-      return reload()
+      return reload().then(() => (detailName === '' ? undefined : loadDetail(detailName)))
     }).catch((error: unknown) => {
       setDialogError(errorText(error))
     }).finally(() => { if (aliveRef.current) setBusy(false) })
@@ -3414,6 +3423,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
     setDetailName(name)
     notifySaved(t('import.done', { name }), warnings)
     void reload()
+    void loadDetail(name)
   }
 
   const onNextOpening = (): void => {
@@ -3540,7 +3550,10 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
     ? (bindings[sessionId] ?? (currentDetail !== undefined && detailSaysBoundHere(currentDetail.name) ? currentDetail.name : ''))
     : ''
   /** 本会话实际生效的角色：绑定优先，其次全局 */
-  const sessionName = boundName !== '' ? boundName : globalName
+  // 宿主返回 effective.source='none'（例如绑定角色被删、标记 dead）时绝不回落全局
+  const sessionName = sessionId !== '' && sessionSource === 'none'
+    ? ''
+    : (boundName !== '' ? boundName : globalName)
   const sessionBound = boundName !== ''
   /** 同一张卡既绑了本会话又是全局角色：只显示一次，标「本会话 / 全局」 */
   const bothSame = boundName !== '' && boundName === globalName
@@ -3774,8 +3787,8 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
     return () => { cancelled = true }
   }, [editing, currentDetail])
 
-  /** 胶囊当前高亮哪个：启用角色以后端为准，否则用本地偏好（默认「文本+动作」）。 */
-  const mode: InteractionMode = live
+  /** 胶囊当前高亮哪个：全局启用或本会话绑定角色时以后端按会话解析的值为准，否则用本地偏好。 */
+  const mode: InteractionMode = (live || sessionBound)
     ? (active.mode ?? 'text+action')
     : (modePref ?? 'text+action')
 
@@ -4642,7 +4655,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
           {/* 注入预览：只读快照，内容本体在 preview.tsx（遮罩/焦点用这里的 Overlay） */}
           {shownDialog === 'preview' && (
             <Overlay label={t('preview.title')} onClose={() => setDialog('')}>
-              <PromptPreview t={t} onClose={() => setDialog('')} />
+              <PromptPreview t={t} onClose={() => setDialog('')} sessionId={sessionId} />
             </Overlay>
           )}
           {/* 预设：列表 / 编辑 / 导入三态，内容本体在 preset-view.tsx */}

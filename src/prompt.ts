@@ -791,6 +791,12 @@ export class PromptController {
       this.host.logger.warn('载入预设失败（继续启动）：%s', error instanceof Error ? error.message : String(error))
     }
     const saved = await this.store.readActive()
+    // mode / discipline 是长期偏好：即使当前没有启用角色、或启用卡已丢失，也不能在
+    // restore 时把它们抹掉——否则下一次 activate 会把默认值写回磁盘，覆盖用户设置。
+    const prefs: Pick<ActiveState, 'mode' | 'discipline'> = {
+      ...(saved.mode === undefined ? {} : { mode: saved.mode }),
+      ...(saved.discipline === undefined ? {} : { discipline: saved.discipline }),
+    }
     if (saved.enabled && saved.character !== undefined) {
       let card: CharacterCardV3 | undefined
       try {
@@ -805,14 +811,20 @@ export class PromptController {
       }
       if (card === undefined) {
         // 角色卡已不存在：静默拔出，不带着坏状态启动
-        this.state = { enabled: false }
+        this.state = { enabled: false, ...prefs }
         await this.store.writeActive(this.state)
-        return this.snapshot()
+      } else {
+        this.state = { ...saved, enabled: true }
+        await this.refreshCache(undefined, undefined)
       }
-      this.state = { ...saved, enabled: true }
-      await this.refreshCache(undefined, undefined)
     } else {
-      this.state = { enabled: false }
+      this.state = { enabled: false, ...prefs }
+    }
+    // 会话绑定也要在启动时预热：DSH 先组装 system prompt、再派发 pre-step，
+    // 如果这里不预热，重启后的第一轮系统提示词只能拿到「角色卡正在载入」占位。
+    for (const [sessionId, binding] of Object.entries(this.bindings)) {
+      if (binding.dead === true) continue
+      await this.refresh(undefined, { sessionId })
     }
     return this.snapshot()
   }
@@ -900,11 +912,16 @@ export class PromptController {
   async applyInteractionMode(
     mode: InteractionMode,
     character?: string,
+    sessionId?: string,
   ): Promise<{ active: ActiveState; session?: SessionState }> {
-    const active = await this.setMode(mode)
-    const name = character ?? this.characterName
+    const scoped = sessionId !== undefined && sessionId !== ''
+    const name = character ?? (scoped ? this.characterForSession(sessionId) : this.characterName)
+    // 会话级切换不改全局 `_active.json`：`_active` 是「未启用会话的兜底偏好」，
+    // 在一个会话里切模式不应该连带改掉别的角色的默认值。
+    const active = scoped ? this.snapshot() : await this.setMode(mode)
     const session = name === undefined ? undefined : await this.store.setMode(name, mode)
-    await this.refresh(undefined, undefined)
+    if (name === undefined) await this.refresh(undefined, undefined)
+    else await this.refreshCharacter(name)
     return { active, session }
   }
 

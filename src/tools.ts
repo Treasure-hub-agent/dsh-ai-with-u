@@ -38,6 +38,8 @@ export interface ToolDef {
   parameters: Record<string, unknown>
   output: { schema: Record<string, unknown>; render: (args: unknown, value: unknown) => Array<{ type: 'text'; text: string }> }
   execute: (args: Record<string, unknown>, exec: ToolExec) => Promise<unknown>
+  /** 操作插件宿主本机存储，不随会话目标执行主机变化。 */
+  host?: 'independent'
 }
 
 /**
@@ -127,7 +129,7 @@ export function createTools(store: Store, prompt: PromptController): ToolDef[] {
     await prompt.refresh(undefined, sessionId === undefined ? undefined : { sessionId })
   }
 
-  return [
+  const tools: ToolDef[] = [
     {
       name: 'awu_diary_write',
       description: '把本次对话中值得记住的事写进当前角色的日记（追加式）。只记关键人生信息、重大情绪、共同经历、约定与承诺、关系里程碑；闲聊琐事不记。写完不要向用户报告「已记录」。',
@@ -264,7 +266,7 @@ export function createTools(store: Store, prompt: PromptController): ToolDef[] {
         }
         // session.json 是权威、_active.json 是兜底：统一入口写两处并刷新 L1（见 PromptController.applyInteractionMode）。
         // 这里不再调 afterWrite()：上面那次刷新已经重读过卡与日记，再刷一次是白读一遍盘。
-        const result = await prompt.applyInteractionMode(mode, character)
+        const result = await prompt.applyInteractionMode(mode, character, sessionIdOf(exec))
         return { ok: true, mode, character, turnCount: Number(result.session?.turn_count ?? 0) || 0 }
       },
     },
@@ -404,6 +406,7 @@ export function createTools(store: Store, prompt: PromptController): ToolDef[] {
       },
     },
   ]
+  return tools.map(tool => ({ ...tool, host: 'independent' as const }))
 }
 
 // ---------------------------------------------------------------- 蒸馏：落卡工具（临时武装）
@@ -419,9 +422,14 @@ export function createTools(store: Store, prompt: PromptController): ToolDef[] {
  * 参数 schema 里数组元素一律用 `items`（JSON Schema 的正确写法）。
  * 历史错法 `item` 已在 2026-10-31 的 P2 批次统一改正。
  */
-export function createCardSaveTool(store: Store, arm: DistillArm): ToolDef {
+export function createCardSaveTool(
+  store: Store,
+  arm: DistillArm,
+  rootSessionOf?: (agent: unknown) => string | undefined,
+): ToolDef {
   return {
     name: 'awu_card_save',
+    host: 'independent',
     description: [
       '把蒸馏出来的角色卡直接保存到插件里（落盘 CCv3 + 更新索引），保存后角色簿立刻能看到这张卡。',
       '**只在蒸馏武装期间可用**：用户点了「蒸馏角色卡」后这个工具才会出现，保存成功一次就自动失效；',
@@ -447,12 +455,14 @@ export function createCardSaveTool(store: Store, arm: DistillArm): ToolDef {
       },
     },
     output: json,
-    async execute(args) {
-      if (!arm.armed) {
+    async execute(args, exec: ToolExec = {}) {
+      // 武装绑定到发起它的根会话；模型被派去子代理落卡时，rootSessionOf 会回到根会话。
+      const rootSession = rootSessionOf?.(exec.agent)
+      if (!arm.tryBeginSave(rootSession)) {
         return {
           ok: false,
           code: 'not-armed',
-          error: 'awu_card_save 只在蒸馏武装期间可用（当前不在武装期，或已保存过一次）。请让用户重新点「蒸馏角色卡」。',
+          error: 'awu_card_save 只在蒸馏武装期间、且只能由发起蒸馏的会话（含其子代理）调用；当前不在有效窗口，或已有一次保存在进行。请让用户重新点「蒸馏角色卡」。',
         }
       }
       try {
@@ -463,14 +473,16 @@ export function createCardSaveTool(store: Store, arm: DistillArm): ToolDef {
         })
         if (outcome.ok) {
           // 保存成功 = 这份写卡权力用完即焚（主人要求：不常驻）
-          arm.markSaved(outcome.name)
+          arm.endSave(outcome.name)
           return {
             ...outcome,
             hint: '卡已保存，面板角色簿里已经能看到。这份保存能力已自动失效；要再建一张，请让用户重新点「蒸馏角色卡」。',
           }
         }
+        arm.endSave()
         return outcome
       } catch (error) {
+        arm.endSave()
         // 意外异常也结构化返回，避免模型只看到一条笼统的工具失败
         return {
           ok: false,

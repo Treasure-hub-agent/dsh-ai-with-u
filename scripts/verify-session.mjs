@@ -411,9 +411,10 @@ section('9. 宿主钩子：agent/turn-stopping 真正写盘')
   const disposers = []
   const logs = []
   const rootAgent = { id: 'session-test', session: undefined }
-  const childAgent = { id: 'child-agent', session: { id: 'child-agent' } }
-  // 宿主 registry 的 roots() = 没有 owner 的顶层 agent（用户主会话）
-  const fakeAgents = { roots: () => [rootAgent] }
+  const childAgent = { id: 'child-agent', session: { id: 'child-agent', header: { origin: 'subagent' } } }
+  // DSH 0.3 的真实判据：session.header.origin 与 subagents.rootOf，不再伪造不存在的 agents.roots()
+  const fakeSubagents = { rootOf: (agent) => (agent === childAgent ? rootAgent : agent) }
+  const fakeAgents = { get: (id) => (id === 'child-agent' ? childAgent : id === 'session-test' ? rootAgent : undefined) }
   const fakeCtx = {
     systemPrompt: { section: (input) => { sections.set(input.name, input); return () => sections.delete(input.name) } },
     logger: {
@@ -421,7 +422,7 @@ section('9. 宿主钩子：agent/turn-stopping 真正写盘')
       warn: (m, ...a) => logs.push(['warn', m, ...a]),
       error: (m, ...a) => logs.push(['error', m, ...a]),
     },
-    get: (n) => (n === 'agents' ? fakeAgents : undefined),
+    get: (n) => (n === 'agents' ? fakeAgents : n === 'subagents' ? fakeSubagents : undefined),
     on: (event, listener) => {
       handlers.set(event, listener)
       const dispose = () => handlers.delete(event)
@@ -435,6 +436,7 @@ section('9. 宿主钩子：agent/turn-stopping 真正写盘')
   await new Promise(r => setTimeout(r, 300))
   check(handlers.has('agent/turn-stopping'), '已注册 agent/turn-stopping')
   check(handlers.has('agent/pre-step'), '已注册 agent/pre-step')
+  check(handlers.has('system-prompt/assemble'), '已注册 system-prompt/assemble（组装前刷新）')
 
   // 构造一个只含 message 事件的假 session
   const fakeSession = {

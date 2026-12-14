@@ -1,7 +1,7 @@
 /**
  * AI WITH U · 从作品蒸馏角色卡（v2）的工作台样式
  *
- * 约定（见 docs/design/2026-10-30-integration-contract.md §二）：
+ * 约定：
  *  - 类名一律 awu-distill-* 前缀，不碰别人的 awu-*；
  *  - 这里只出一个模板串，由 client/styles.ts 的 CSS 模板串末尾拼接注入，不新增 style 标签；
  *  - 颜色/字号/行高/间距只用 --awu-* token。

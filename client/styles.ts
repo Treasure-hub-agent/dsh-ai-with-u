@@ -2,7 +2,7 @@
  * AI WITH U · 「Liquid Glass」设计语言（v0.3.0 换血版）
  *
  * 从「夜繭 / Night Cocoon」（暖褐 + 琥珀金）整体换成 iOS 液态玻璃。原因见
- * `docs/design/2026-10-30-liquid-glass.md`：面板从小气泡变成 1120px 的主面板
+ * 面板从小气泡变成 1120px 的主面板
  * （对齐 dsh-context 的 `.lc-ov-card`），需要「明亮、层叠、有材质」的语言，
  * 而不是深夜烛光。
  *

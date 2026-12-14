@@ -66,7 +66,7 @@ function notifySink(): void {
     try {
       listener()
     } catch (error) {
-      // 全项目禁止空 catch：订阅方自己炸了要留痕，但不能连累其它订阅（DEVELOPMENT.md 坑 7）
+      // 全项目禁止空 catch：订阅方自己炸了要留痕，但不能连累其它订阅
       console.error('[ai-with-u] 蒸馏 sink 订阅回调失败', error)
     }
   }
@@ -352,7 +352,7 @@ export interface ArmSendOutcome {
 export async function armAndSendInstruction(request: ArmRequest = DISTILL_ARM): Promise<ArmSendOutcome> {
   let instruction = ''
   try {
-    instruction = (await armDistill(request.kind, request.name)).instruction
+    instruction = (await armDistill(request.kind, request.name, composerSessionId())).instruction
   } catch (error) {
     return { armed: false, armError: errorText(error), instruction: '' }
   }

@@ -85,9 +85,16 @@ interface AgentLike {
 }
 interface SessionLike {
   id?: string
+  /** DSH 0.3 的会话头：`origin: 'subagent'` 标记子代理会话。 */
+  header?: { origin?: string; parentSession?: string }
   log?: Array<{ type?: string; seq?: number; data?: unknown }>
   snapshotEvents?: (from?: number, to?: number) => Array<{ type?: string; data?: unknown }>
   events?: Array<{ type?: string; data?: unknown }>
+}
+
+interface SubagentsService {
+  /** 返回子代理树的根 agent；普通根 agent 返回自身。 */
+  rootOf?: (agent: unknown) => unknown
 }
 
 interface TurnStoppingPayload { agent?: AgentLike; turn?: number; signal?: AbortSignal }
@@ -123,6 +130,13 @@ function textOfMessage(message: unknown): string {
     .trim()
 }
 
+/** user/message 里真正由用户输入的消息（排除 DSH 注入的 runtime-context 等）。 */
+function isHumanUserEvent(data: unknown): boolean {
+  const source = (data as { source?: { kind?: unknown } } | null | undefined)?.source
+  // 旧自检夹具不带 source：按用户消息处理，保持向后兼容。
+  return source === undefined || source.kind === 'user'
+}
+
 /** 取会话日志里最近若干条 user / assistant 文本（按时间升序），给世界书做关键词素材。 */
 export function extractRecentTexts(session: SessionLike | undefined, limit = 6): string[] {
   if (session === undefined) return []
@@ -140,7 +154,7 @@ export function extractRecentTexts(session: SessionLike | undefined, limit = 6):
     const event = events[i]
     if (event === undefined) continue
     let text = ''
-    if (event.type === 'user/message') text = textOfMessage(event.data)
+    if (event.type === 'user/message' && isHumanUserEvent(event.data)) text = textOfMessage(event.data)
     else if (event.type === 'assistant/message') {
       text = textOfMessage((event.data as { message?: unknown } | undefined)?.message)
     }
@@ -162,13 +176,19 @@ export function extractTurnTexts(session: SessionLike | undefined): { user: stri
     process.stderr.write(`[ai-with-u] 读取会话事件失败，本轮摘要留空：${error instanceof Error ? error.message : String(error)}\n`)
     return empty
   }
+  // 只取最近一轮（最后一个 turn/start 之后）：工具调用的 assistant 消息可能没有
+  // 文本块，不能因此向前翻到上一轮的助手文本；没有 turn/start（旧夹具）时看全部。
+  let start = 0
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i]?.type === 'turn/start') { start = i + 1; break }
+  }
   const textOf = textOfMessage
   let user = ''
   let assistant = ''
-  for (let i = events.length - 1; i >= 0; i -= 1) {
+  for (let i = events.length - 1; i >= start; i -= 1) {
     const event = events[i]
     if (event === undefined) continue
-    if (user === '' && event.type === 'user/message') user = textOf(event.data)
+    if (user === '' && event.type === 'user/message' && isHumanUserEvent(event.data)) user = textOf(event.data)
     else if (assistant === '' && event.type === 'assistant/message') {
       const message = (event.data as { message?: unknown } | undefined)?.message
       assistant = textOf(message)
@@ -191,6 +211,77 @@ export function apply(context: Context): () => void {
   // ready 闭包 / 注入回调若在卸载之后才执行，会留下装不回去的半挂载态（段/工具/路由/钩子泄漏，
   // 热重载后出现双份人设）。所有注册路径在动手前都检查它。
   let closed = false
+
+  const getService = <T>(name: string): T | undefined => {
+    try { return ctx.get?.(name) as T | undefined } catch { return undefined }
+  }
+
+  /** 从 agent 上取会话 id（`agent.session.id` 优先，退 `agent.id`）——会话绑定的唯一键。 */
+  const sessionIdOfAgent = (agent: AgentLike | undefined): string | undefined => {
+    const fromSession = agent?.session?.id
+    if (typeof fromSession === 'string' && fromSession.trim() !== '') return fromSession.trim()
+    const fromAgent = agent?.id
+    return typeof fromAgent === 'string' && fromAgent.trim() !== '' ? fromAgent.trim() : undefined
+  }
+
+  /**
+   * 子代理 / 任务看板 / 定时会话都是独立 agent；它们的一轮对话不该写进
+   * 用户角色的 session.json（否则 L1 的「上次聊到哪」会被无关内容污染）。
+   *
+   * DSH 0.3.0-rc.1 的真实判据：
+   *   - `session.header.origin === 'subagent' / 'side'`（持久、无服务依赖）；
+   *   - 或 `ctx.subagents.rootOf(agent) !== agent`（运行时所有权，覆盖派生 agent）。
+   * 绝不调用 DSH 不存在的 `agents.roots()`——那会让守卫恒 fail-open。
+   */
+  const isSubAgent = (agent: AgentLike | undefined): boolean => {
+    if (agent === undefined) return false
+    const origin = agent.session?.header?.origin
+    if (origin === 'subagent' || origin === 'side') return true
+    const subagents = getService<SubagentsService>('subagents')
+    if (typeof subagents?.rootOf === 'function') {
+      try {
+        const root = subagents.rootOf(agent)
+        if (root !== undefined && root !== null && root !== agent) return true
+      } catch {
+        // rootOf 对已销毁/非存活 agent 会抛错；退回 session.header 判据，不猜子代理。
+      }
+    }
+    return false
+  }
+
+  /**
+   * 注入侧 / 工具侧共用的子代理判定：
+   *   - 带 agent 对象时直接用 {@link isSubAgent}；
+   *   - 只有 sessionId 时用活 agent 注册表按 id 找到它再判；
+   *   - 找不到活 agent、且没有 agent 对象时（诊断等无会话组装）按主会话处理。
+   */
+  const isSubAgentAssembly = (sessionId: string | undefined, assembly: unknown): boolean => {
+    const obj = (assembly ?? null) as { agent?: unknown } | null
+    const agent = (typeof obj === 'object' && obj !== null ? obj.agent : undefined) as AgentLike | undefined
+    if (typeof agent === 'object' && agent !== null) return isSubAgent(agent)
+    if (sessionId === undefined || sessionId === '') return false
+    const agents = getService<{ get?: (id: string) => AgentLike | undefined }>('agents')
+    const live = agents?.get?.(sessionId)
+    return live === undefined ? false : isSubAgent(live)
+  }
+
+  /** 工具写卡武装的作用域：子代理保存时回到它所属的根会话校验。 */
+  const rootSessionIdOfAgent = (agent: unknown): string | undefined => {
+    const caller = agent as AgentLike | undefined
+    if (caller === undefined || caller === null) return undefined
+    const subagents = getService<SubagentsService>('subagents')
+    if (typeof subagents?.rootOf === 'function') {
+      try {
+        const root = subagents.rootOf(caller) as AgentLike | undefined
+        const id = sessionIdOfAgent(root)
+        if (id !== undefined) return id
+      } catch { /* 退回 caller 自己的会话 id */ }
+    }
+    return sessionIdOfAgent(caller)
+  }
+
+  /** 当前轮刚被 inbox.claim 认领的用户消息（写入 user/message 之前拿到原文）。 */
+  const pendingUserTexts = new Map<string, { turn: number | undefined; texts: string[] }>()
 
   // ---------------------------------------------------------------- 0. 蒸馏武装（内存态）
   /**
@@ -262,9 +353,30 @@ export function apply(context: Context): () => void {
     toolsService = tools
     // 写卡工具在插件作用域内注册一次即可（见上面对 INACTIVE_EFFECT 的说明）
     if (cardSaveDisposer === undefined) {
-      cardSaveDisposer = tools.register(createCardSaveTool(store, distillArm))
+      cardSaveDisposer = tools.register(createCardSaveTool(store, distillArm, rootSessionIdOfAgent))
       log.info('已挂载 awu_card_save（常驻，仅蒸馏武装期可用）')
     }
+    // 破坏性记忆操作走宿主审批，不能信任模型自己传的 confirm 标志。
+    // `tools/pre-execute` 返回 ask 时由 DSH 的 approval 服务弹给用户；没有审批能力则拒绝。
+    const destructiveTools = new Set(['awu_forget', 'awu_session_reset', 'awu_diary_edit'])
+    const disposeApproval = toolCtx.on?.('tools/pre-execute', ((exec: { name?: string; arguments?: unknown }, next: () => Promise<unknown>) => {
+      const overwrite = (exec?.arguments as { overwrite?: unknown } | undefined)?.overwrite === true
+      const needsApproval = (exec?.name !== undefined && destructiveTools.has(exec.name))
+        || (exec?.name === 'awu_card_save' && overwrite)
+      if (needsApproval) {
+        const overwriting = exec?.name === 'awu_card_save'
+        return Promise.resolve({
+          kind: 'ask',
+          reason: `ai-with-u ${exec.name} rewrites or deletes character memory`,
+          displayReason: {
+            zh: overwriting ? 'AI 请求覆盖一个已有角色卡，需要你确认。' : '该操作会改写或删除角色记忆，需要你确认。',
+            en: overwriting ? 'The AI wants to overwrite an existing character card. Please confirm.' : 'This operation modifies or deletes character memory. Please confirm.',
+          },
+        })
+      }
+      return next()
+    }) as never)
+    if (typeof disposeApproval === 'function') disposers.push(disposeApproval)
     let toolDisposers: Array<() => void> = []
     const sync = (): void => {
       // 工具该不该挂：**全局启用** 或 **至少有一个会话绑定**（会话绑定下也要能记日记/查关系）
@@ -319,14 +431,6 @@ export function apply(context: Context): () => void {
   }
 
   // ---------------------------------------------------------------- 5. 会话写入钩子
-  /** 从 agent 上取会话 id（`agent.session.id` 优先，退 `agent.id`）——会话绑定的唯一键。 */
-  const sessionIdOfAgent = (agent: AgentLike | undefined): string | undefined => {
-    const fromSession = agent?.session?.id
-    if (typeof fromSession === 'string' && fromSession.trim() !== '') return fromSession.trim()
-    const fromAgent = agent?.id
-    return typeof fromAgent === 'string' && fromAgent.trim() !== '' ? fromAgent.trim() : undefined
-  }
-
   /**
    * 本轮 turn 标识（`agentId:turn`，pre-step 去重键与 turn-stopping 去重键同一口径）。
    * ⚠️ turn 缺失时用毫秒时间戳兜底：以前用 `?`，所有缺 turn 的事件拿到同一个 `agent:?`，
@@ -346,6 +450,7 @@ export function apply(context: Context): () => void {
     const pc = prompt
     if (pc === undefined) return
     const sessionId = sessionIdOfAgent(agent)
+    if (sessionId !== undefined) pendingUserTexts.delete(sessionId)
     const character = pc.characterForSession(sessionId)
     if (character === undefined) return
     const session = agent?.session
@@ -391,46 +496,26 @@ export function apply(context: Context): () => void {
     }
   }
 
-  // 子代理 / 任务看板 / 定时会话都是独立 agent；它们的一轮对话不该写进
-  // 用户角色的 session.json（否则 L1 的「上次聊到哪」会被无关内容污染）。
-  // 宿主 registry 用 `roots()` 明确给出「没有 owner 的顶层 agent」，直接用它判定。
-  // 同一套判据也交给注入侧（PromptController 的子代理谓词）：
-  // 子代理是工程会话，L0+纪律包+L1+世界书会改写工程产出，注入侧一律视为未启用。
-  const agents = ctx.get?.('agents') as { roots?: () => AgentLike[] } | undefined
-  const isSubAgent = (agent: AgentLike | undefined): boolean => {
-    if (agent === undefined || typeof agents?.roots !== 'function') return false
-    try {
-      const roots = agents.roots()
-      // 取不到根列表时按「不是子代理」处理：宁可多写一轮，也不静默丢掉主会话
-      return roots.length > 0 && !roots.includes(agent)
-    } catch {
-      return false
-    }
-  }
   /**
-   * 注入侧的子代理判定（PromptController.setSubAgentPredicate 的实现）：
-   *   - 组装上下文带 agent 对象时与写路径同一判据（roots() 引用相等，再兜底比对 id）；
-   *   - 拿不到 agent 对象（面板预览只带 sessionId）时按 id 对账：不是任何根 agent 的会话即为子代理；
-   *   - 会话 id 缺省（diagnostics 等无 agent 组装）按主会话处理：保留「退回全局」原语义。
+   * 组装前刷新（在 systemPrompt.assemble 的 waterfall 里调用）：
+   * DSH 先组装 system prompt、再派发 agent/pre-step，pre-step 里再刷新已经晚了。
+   * 这里还合并本轮刚被 inbox.claim 认领的用户原文（user/message 尚未写进 session 日志）。
    */
-  const isSubAgentAssembly = (sessionId: string | undefined, assembly: unknown): boolean => {
-    if (sessionId === undefined || typeof agents?.roots !== 'function') return false
+  const refreshBeforeAssemble = async (agent: AgentLike | undefined, turn: number | undefined): Promise<void> => {
+    const pc = prompt
+    if (pc === undefined || agent === undefined || isSubAgent(agent)) return
     try {
-      const roots = agents.roots()
-      if (roots.length === 0) return false
-      const obj = (assembly ?? null) as { agent?: unknown } | null
-      const agent = (typeof obj === 'object' && obj !== null ? obj.agent : undefined) as AgentLike | undefined
-      if (typeof agent === 'object' && agent !== null) {
-        if (roots.includes(agent)) return false
-        // 引用不相等时兜底比对 id（宿主重组可能给克隆对象）
-        const rootIds = new Set(roots.map(root => root['id']) as Array<unknown>)
-        const selfId = agent?.id
-        if (selfId !== undefined && rootIds.has(selfId)) return false
-        if (agent?.session?.id !== undefined && rootIds.has(agent.session.id)) return false
-      }
-      return !roots.some(root => sessionIdOfAgent(root) === sessionId)
-    } catch {
-      return false
+      const sessionId = sessionIdOfAgent(agent)
+      if (pc.characterForSession(sessionId) === undefined) return
+      const pending = sessionId === undefined ? undefined : pendingUserTexts.get(sessionId)
+      const recentTexts = [
+        ...extractRecentTexts(agent.session),
+        ...(pending === undefined ? [] : pending.texts),
+      ]
+      const turnKey = turnKeyOf(agent, turn ?? pending?.turn)
+      await pc.refresh(log, { recentTexts, turnKey, ...(sessionId === undefined ? {} : { sessionId }) })
+    } catch (error) {
+      log.error('组装前刷新提示词缓存失败：%s', error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -454,6 +539,50 @@ export function apply(context: Context): () => void {
       })
     }
 
+    // 新用户消息在 inbox.claim 时、写入 session 日志之前就拿到原文：
+    // 给组装前刷新做世界书关键词素材（user/message 事件此时还没 append）。
+    const disposeClaim = on('agent/inbox/claimed', ((payload: { agent?: AgentLike; message?: unknown; turn?: number }) => {
+      const agent = payload?.agent
+      if (agent === undefined || isSubAgent(agent)) return
+      const sessionId = sessionIdOfAgent(agent)
+      if (sessionId === undefined) return
+      const message = payload?.message as { source?: { kind?: string } } | undefined
+      if (message?.source?.kind !== 'user') return
+      const text = textOfMessage(message)
+      if (text === '') return
+      const current = pendingUserTexts.get(sessionId)
+      if (current !== undefined && current.turn === payload?.turn) current.texts.push(text)
+      else pendingUserTexts.set(sessionId, { turn: payload?.turn, texts: [text] })
+    }) as never)
+    if (typeof disposeClaim === 'function') disposers.push(disposeClaim)
+
+    // DSH 的 systemPrompt.assemble 早于 agent/pre-step：在这里 await 刷新并重写我们的六段，
+    // 本轮用户消息里的世界书关键词和时间差才能进入本轮提示词。
+    const disposeAssemble = on('system-prompt/assemble', (async (
+      _assembly: unknown,
+      context: { agent?: AgentLike } | undefined,
+      next: () => Promise<unknown>,
+    ) => {
+      const agent = context?.agent
+      if (agent !== undefined && !isSubAgent(agent)) {
+        await refreshBeforeAssemble(agent, undefined)
+      }
+      const result = await next()
+      if (agent !== undefined && !isSubAgent(agent) && prompt !== undefined) {
+        const snap = prompt.preview(sessionIdOfAgent(agent))
+        const texts = new Map(snap.segments.map(seg => [seg.id, seg.text]))
+        const sections = (result as { sections?: Array<{ name?: string; text?: string }> } | undefined)?.sections
+        if (Array.isArray(sections)) {
+          for (const section of sections) {
+            const text = section.name === undefined ? undefined : texts.get(section.name)
+            if (text !== undefined) section.text = text
+          }
+        }
+      }
+      return result
+    }) as never, { prepend: true })
+    if (typeof disposeAssemble === 'function') disposers.push(disposeAssemble)
+
     // pre-step 是 waterfall：必须调用 next() 把控制权交下去，否则这一轮就进不去了。
     // 刷新只是「尽力而为」，不 await 它的结果也能保证 next() 被调用。
     const disposePre = on('agent/pre-step', ((payload: PreStepPayload, next: () => unknown) => {
@@ -471,7 +600,7 @@ export function apply(context: Context): () => void {
     }) as never)
     if (typeof disposeStop === 'function') disposers.push(disposeStop)
 
-    log.info('已挂载会话钩子：agent/pre-step（轮前刷新）+ agent/turn-stopping（轮后写盘），仅根 agent 生效')
+    log.info('已挂载会话钩子：system-prompt/assemble（组装前刷新）+ agent/pre-step + agent/turn-stopping，仅根 agent 生效')
   }
 
   // 等服务就绪后再挂：初始化是异步的，必须等 prompt 构造好

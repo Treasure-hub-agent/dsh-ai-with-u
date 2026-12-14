@@ -1,20 +1,20 @@
 # dsh-ai-with-u
 
-**给 DeepSeek Harness 的角色扮演插件。** 蒸馏任意ip角色卡并让你的大肥鱼成为TA，选一张角色卡点「启用」，人设立刻生效；点「退出」，干净拔出，正常工作不受影响。
+**给 DeepSeek Harness 的角色扮演插件。** 蒸馏任意 IP 角色卡并让你的大肥鱼成为 TA，选一张角色卡点「启用」，人设立刻生效；点「退出」，干净拔出，正常工作不受影响。
 
-![version](https://img.shields.io/badge/version-0.5.3-d97706)
+![version](https://img.shields.io/badge/version-0.5.6-d97706)
 ![npm](https://img.shields.io/npm/v/dsh-ai-with-u?color=cb3837&logo=npm)
 ![license](https://img.shields.io/badge/license-MIT-2563eb)
 ![platform](https://img.shields.io/badge/DSH-desktop-1f6feb)
-![node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-339933?logo=node.js&logoColor=white)
-![self-checks](https://img.shields.io/badge/self--checks-1107%20passed-16a34a)
+![node](https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&logoColor=white)
+![self-checks](https://img.shields.io/badge/self--checks-1113%20passed-16a34a)
 
 <p align="center">
   <img src="docs/assets/panel.png" width="880" alt="角色管理器面板：左侧角色簿，右侧角色卡详情、会话绑定与编辑入口">
 </p>
 
 <p align="center">
-  <sub>面板实拍（v0.5.2，v0.5.3 只改了按钮语义与左栏纪律包胶囊）：左栏只负责「选谁」——角色簿、搜索与过滤；右栏是详情——绑定到本会话 / 全局启用 / 编辑 / ⋯，34 个字段都能就地改。</sub>
+  <sub>面板实拍（v0.5.2；后续版本改进按钮语义、窄轨与注入链路）：左栏只负责「选谁」——角色簿、搜索与过滤；右栏是详情——绑定到本会话 / 全局启用 / 编辑 / ⋯，34 个字段都能就地改。</sub>
 </p>
 
 <details open>
@@ -57,16 +57,15 @@
 
 ## 最近更新
 
-> 当前版本 **v0.5.3**。历史版本见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+> 当前版本 **v0.5.6**。
 
+- **v0.5.6 · 安全与稳定性全面修复**：在 DSH 0.3.0-rc.1 兼容基础上，修掉子代理隔离失效、世界书正则 / 宏 / PNG 导入的资源耗尽风险，收紧 `awu_card_save` 与破坏性记忆工具的审批；修正会话绑定重启、会话模式、世界书当前轮输入与并发存储；前端修复编辑器自动关闭、详情刷新、会话参数、焦点与竞态；同时移除开发期文档与 QA 工具，只保留源码、测试与必要文档。
 - **面板重新排过**：分段器搬到右栏顶部，左栏只回答「选谁」（选中的卡有蓝色轨，日记页还会显示「正在看：X」）；详情页动作区固定四枚——**绑定到本会话（主）/ 全局启用（同级中性）** / 编辑 / ⋯，两个作用域同级并列，删除挪到页面底部的危险区；`<900px` 走单栏导航栈（列表 → 详情 → 返回）。
 - **纪律包有了面板入口**：左栏工具栏紧跟「纯文本 / 文本 + 动作」胶囊后面多了「关闭 / 精简 / 完整」三档纪律包胶囊（`data-group="discipline"`，三者是同一组单选，切档走 `POST /discipline`）。以前这三档只出现在注入预览的只读文字里——主人看不到就等于没有入口。
 - **宿主侧修了四个会咬人的**：世界书正则的灾难回溯（实测 `(a|a)+$` 在 26 个字符上要 745ms，扫描窗是 8000 字符——一张恶意卡就能卡死宿主）现在按五族判据拦在编译前，命中即退化字面量匹配；日记里「没有 `**时间线**` 分节」的自由文本不再被静默丢弃；预置卡删除后写墓碑、重启不复活；子代理不再回落全局角色（它既不扮演、也不写盘，`awu_*` 会如实报 `reason: subagent`）。
 - **动效系统重做**：玻璃面板本体不再参与动画（这是我们在 Chromium 上踩了四次才定下来的：`backdrop-filter` 的元素只要有带动画的祖先，玻璃就会变成假半透明），改成「玻璃静止 + 内容放大上浮 + 压暗淡入」；弹层、编辑器、折叠、提示条都补齐了退场。
-- **前端全量体检**：五名检查员通读前端 12,000 行 + 三份 CSS，修掉 P0 10 条（含「日记页静默换了操作对象」这种会伤数据的）与几十条中危；新增 `verify-ui` / `verify-a11y` 两套静态自检，自检总数 1047 项（后经契约对齐轮到 [1107](#开发)）。
-- **工程侧**：`tools/preview` 富化 fixture（可模拟慢响应 / 报错 / 崩溃 / 已绑定会话），`tools/qa` 出截图矩阵——它现在**会判红**（导航没落地、打包失败、步骤点空、图与"什么都没点"的基线一样，任一命中即失败）。
-
-完整过程见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 第十六节；设计与审查报告在 [docs/design](docs/design/) 与 [docs/audit](docs/audit/)。
+- **前端全量体检**：五名检查员通读前端 12,000 行 + 三份 CSS，修掉 P0 10 条（含「日记页静默换了操作对象」这种会伤数据的）与几十条中危；新增 `verify-ui` / `verify-a11y` 两套静态自检，当前全链 1113 项通过。
+- **工程侧**：十套自检串联进构建，任何一项失败即终止；全链当前 1113 项通过。
 
 ---
 
@@ -231,25 +230,15 @@ flowchart LR
 
 ### 前提
 
-- DeepSeek Harness 桌面版（desktop profile）
-- Node 22.19+ 或 24+
+- DeepSeek Harness 0.3.0-rc.1+ 桌面版（desktop profile）
+- Node `^24.22.3 || >=26.13.1`（与 DSH 0.3 的要求对齐）
 - 不需要编译 C++，零原生依赖
 
 ### 步骤
 
-包已发布到 npm，可以跳过克隆直接装（装完仍要按第 3 步配 bundles）：
+仓库当前版本 **0.5.6**。npm 上的 0.5.3 面向旧版 DSH（0.2.x），在 DSH 0.3.0-rc.1 上会被拒绝加载；请先从源码构建安装，或等 0.5.6 发布到 npm 后安装 `dsh-ai-with-u@0.5.6+`。
 
-```bash
-npm install dsh-ai-with-u
-```
-
-GitHub Packages 上也有同一版本（scoped 名，需要带 `read:packages` 的 token）：
-
-```bash
-npm install @treasure-hub-agent/dsh-ai-with-u --registry=https://npm.pkg.github.com
-```
-
-或者从源码构建：
+从源码构建：
 
 ```bash
 git clone https://github.com/Treasure-hub-agent/dsh-ai-with-u.git
@@ -333,7 +322,7 @@ New-Item -ItemType Junction `
 拿不到会话标识时（面板不知道自己在哪个会话）「绑定到本会话」会置灰并说明原因，**不会瞎猜一个 id 写进去**。
 
 > 提示词级的隔离是真的：宿主每段提示词都能拿到当前 Agent，所以同一个插件可以按会话渲染不同角色。
-> 技术细节（`PromptSection` 没有 `scope`、但 `text(context)` 里有 `agent`）写在 `docs/DEVELOPMENT.md` §十四。
+> 技术细节：`PromptSection` 没有 `scope`，但 `text(context)` 里能读到当前 `agent`，据此按会话渲染。
 
 ### 兼容旧卡与酒馆卡
 
@@ -347,12 +336,13 @@ New-Item -ItemType Junction `
 
 | ST 字段 / 特性 | 状态 | 说明 |
 |---|---|---|
-| `description` `personality` `scenario` `first_mes` `alternate_greetings` | ✅ 支持 | 原样保留并进 L1；开场白里的 `{{char}}` / `{{user}}` 按角色名展开 |
+| `description` `personality` `scenario` | ✅ 支持 | 原样保留并进 L1 |
+| `first_mes` `alternate_greetings` | ✅ 支持 | 原样保留，供开场白与「换一句开场」使用；不进系统提示词，也不展开宏（台词原样） |
 | `system_prompt` / `post_history_instructions` | ✅ 支持 | 前者作为「角色自带指令」进 L1（优先级低于系统提示词、高于角色描写），后者进收尾提醒 |
 | `mes_example` | ✅ 支持（有截断） | 进 L1「示例对话」，单卡上限 1200 字，超出截断并告警 |
 | `creator_notes` `tags` `creator` `character_version` `group_only_greetings` 等元字段 | ✅ 保留不丢 | 不参与注入；认不出的键进 `extensions.aiwu.legacy.extra`，一个字节都不丢 |
 | `character_book`（89 条 / 9.8 万字这种规模） | ✅ 支持（按需注入 + 双预算） | 每轮命中上限 12 条 / 6000 字；`constant` 条目走**独立 allowance**；被裁的条目在面板体检里列名字、日志里也带名字 |
-| `use_regex`（key 当正则） | ✅ 支持（带护栏） | 模式长度上限、只扫最近文本前 8000 字、明显灾难回溯的构造退化成字面量、坏正则不抛错（否则整轮对话进不去） |
+| `use_regex`（key 当正则） | ✅ 支持（带护栏） | 模式长度上限、只扫最近文本前 8000 字、静态拒绝明显灾难回溯的构造，并在带硬超时的 vm 中执行；超时或坏正则退化成字面量，绝不卡住宿主 |
 | `secondary_keys` + `selective` | ✅ 支持 | 四值 `selectiveLogic`（AND_ANY / NOT_ALL / NOT_ANY / AND_ALL）；`selective:false` 时次级键不参与激活（与 ST 一致） |
 | `position: before_char / after_char` | ✅ 支持 | 分两个区块注入：「先读这些设定」与「相关设定」 |
 | `position` 写成数字（`0` / `1`）或 `'before'` / `'after'` | ✅ 支持 | 统一归一到 `before_char` / `after_char`（老 ST 导出常见数字写法） |
@@ -361,7 +351,7 @@ New-Item -ItemType Junction `
 | `probability` | ✅ 支持 | **顶层 `probability` 优先**，没有再读 `extensions.probability`（两种写法都有卡在用）；稳定哈希，同一轮结果固定，不会每轮抖动 |
 | `scan_depth` / `token_budget` | ✅ 支持 | 前者默认扫最近 4 条（近似 D0..Dn 槽），后者按 1 token ≈ 1.5 字换算成字符预算 |
 | `recursive_scanning` | ❌ 不支持 | 字段认了但不执行：递归激活会放大预算与耗时，第一版明确不做 |
-| `regex_scripts`（正则脚本） | 🛡 **屏蔽**（不执行 · 不注入 · 不影响对话，字段保留） | `data.regex_scripts` 与 `data.extensions.regex_scripts` 两个位置**都保留不删**（ST 卡是用户资产，删了将来导出/回灌会缺）；同时**可证明屏蔽**：脚本正文不会出现在 L1 或注入预览里，去掉脚本后提示词逐字相同。导入预览给中性提示「本卡含 N 条酒馆正则脚本，已屏蔽」。口径常量 `ST_SCRIPT_STANCE`，详见 `docs/DEVELOPMENT.md` §十三 / §十四 |
+| `regex_scripts`（正则脚本） | 🛡 **屏蔽**（不执行 · 不注入 · 不影响对话，字段保留） | `data.regex_scripts` 与 `data.extensions.regex_scripts` 两个位置**都保留不删**（ST 卡是用户资产，删了将来导出/回灌会缺）；同时**可证明屏蔽**：脚本正文不会出现在 L1 或注入预览里，去掉脚本后提示词逐字相同。导入预览给中性提示「本卡含 N 条酒馆正则脚本，已屏蔽」。 |
 | `depth_prompt` | ❌ 不支持（**字段保留**） | `extensions.depth_prompt` 随卡保留、写入不丢，但不读、不注入；非空时导入会明确告警「深度提示暂不支持，字段已保留」。需要的话把内容放进世界书常驻条目 |
 | `assets`（立绘） | ❌ 不支持 | 导入时剥离并告警：本轮不做立绘落地，卡片其余内容不受影响 |
 | `@@activate` / `@@dont_activate` 装饰器 | ✅ 支持 | 影响该条目是否参与激活 |
@@ -490,7 +480,7 @@ DSH 的聊天区有一个「文件或图片拖动到此处即可添加」的拖�
 | `intimacy` | 关系档位，五档之一：陌生 / 认识 / 熟悉 / 亲近 / 亲密 |
 | `relation_log` | 档位变化留痕：`{ at, from, to, why? }`，最多 50 条，超出丢最旧 |
 
-交互模式按 `session.json` → `_active.json` → `text+action` 的顺序解析：会话里用 `awu_mode` 切的档立刻生效，`_active.json` 只作没会话记录时的兜底。
+交互模式按 `session.json` → `_active.json` → `text+action` 的顺序解析：会话里用 `awu_mode` 切的档只写该角色的 `session.json`，立刻生效且不改全局 `_active.mode`；`_active.json` 只作没有会话记录 / 无会话场景时的兜底。
 
 纯 markdown / JSON，可读、可改、可备份、可迁移。不联网、不注册、不收藏数据。
 
@@ -531,7 +521,11 @@ AIWU_TRUSTED_HOSTS=my.tunnel.example
 
 另一个是 `awu_card_save`：**常驻注册、由武装期门控**（不是条件挂载）。点「蒸馏角色卡」后开一个两小时的时间窗，
 窗口内它才真正可用；窗口外调用一律返回 `not-armed`，对模型来说和「没有这个工具」等效。保存一次后自动失效，
-武装状态**不落盘**——重启即失效，避免模型在任何会话里突然获得写卡能力。
+武装状态**不落盘**——重启即失效，避免模型在任何会话里突然获得写卡能力。面板带有会话信息时，窗口绑定到发起蒸馏的
+根会话（其子代理树可落卡），同一时刻只允许一次保存；覆盖已有卡会交给宿主审批。
+
+同理，`awu_forget` / `awu_diary_edit` / `awu_session_reset` 这类会改写或删除角色记忆的工具也会走宿主审批，
+模型自己填的确认参数不算用户确认；宿主没有审批能力时默认拒绝。
 
 ### REST 接口
 
@@ -591,13 +585,13 @@ npm run typecheck:client # 只查浏览器侧类型
 
 徽章上的数字 = build 串里十套自检的通过项之和，失败项必须为 0、skip 也必须为 0。**各套总数与合计以 verify 输出实测为准，不在文档里回填逐套分解清单**——1025 时代的教训：这套数字从手写成 515 起，先后漂移出 515 / 981 / 1025 三套口径（981 与 1025 曾一度并存），自检断言增减是常态，宁可每次实测也不要维护第二份会过期的清单。
 
-当前徽章 **1107** 是 2026-11-02 契约对齐轮的全链实测回填：`bundle 9 + ui 7 + a11y 8 + wiring 81 + verify 16 + tavern 330 + distill 121 + import 58 + session 351 + host 126`。本轮相对上一版（1047）**净增 60 条**：`verify-wiring` +9（§[26] 纪律包面板入口 + 两个作用域同级）、`verify-tavern` +24（ReDoS 九族表驱动 + 正常写法反例组 + 正则编译缓存 + 卡侧未知宏告警）、`verify-session` +27（日记无分节往返 + 子代理工具守卫 + 预置卡墓碑 + `GET /character` 的 `diag`）。下一次增删断言后它就会过期——重新跑全链按实测改徽章，不必另行更新本段。旧徽章的 515 用的是更窄的口径（只数六套，不含 `verify` 与 `verify-wiring`），所以数字变大不全是因为新增了断言。
+当前徽章 **1113** 是全链实测回填：`bundle 9 + ui 7 + a11y 8 + wiring 81 + verify 16 + tavern 333 + distill 121 + import 60 + session 352 + host 126`。本次安全审查新增了子代理真实判据、四量词 ReDoS 与 V1 卡导入回归断言；之后每次增删断言都按实测更新徽章。
 
 `verify-wiring` 补的是其余七套查不到的盲区：**类型检查只问「类型对不对」，不问「有没有人调用」**。一个 17 KB 的世界书数据层可以零引用地躺在仓库里，一个 `POST /character/import` 可以注册完就没下文——这两种状态下 `tsc`、打包、其余自检全绿，但用户打开面板什么都看不到。脚本只做静态扫描（读源码找路由字符串与调用点），失败文案写清「缺什么 + 该找谁」。最后一组会把 `lib/prompt.js` 拿回来跟源码逐字比纪律包文本，抓「改了源码没重编」；产物不存在或比源码旧时跳过，不报红。
 
 > 抽查 `lib/client.js` 时别用中文去 grep：esbuild 默认 `charset: ascii`，打包产物里的中文一律转成 `\uXXXX`（如「导入角色卡」= `\u5BFC\u5165\u89D2\u8272\u5361`）。功能无损，但**按字面搜中文会误判「产物里没有」**。
 
-宿主 API 的类型直接来自 `@deepseek-ai/dsh-system-prompt` / `dsh-tools` / `cordis` 的 devDependencies，`inject`、`PromptSection`、`ToolDefinition` 都有编译期校验——契约漂移会在构建阶段报错，而不是运行时「failed 但不给原因」。
+宿主 API 的类型直接来自 `@deepseek-ai/dsh-system-prompt` / `dsh-tools` / `@deepseek-ai/cordis` 的 devDependencies，`inject`、`PromptSection`、`ToolDefinition` 都有编译期校验——契约漂移会在构建阶段报错，而不是运行时「failed 但不给原因」。
 
 ### 目录结构
 
@@ -605,11 +599,9 @@ npm run typecheck:client # 只查浏览器侧类型
 src/            宿主侧：存储、提示词、工具、路由、格式层、导入、蒸馏
 client/         浏览器侧：面板、编辑器、日记、指南、统计
 scripts/        构建与自检（十套 verify-*，共享夹具在 helpers.mjs）
-docs/           设计文档与开发记录（含踩坑大全）
+docs/           面板截图与卡格式规范
 presets/        开箱角色卡
 distill/        蒸馏流程文档（工具按需读）
-tools/preview/  脱离宿主的面板预览沙盒
-tools/qa/       真机取证工具链（CDP 截图矩阵 / 崩溃与折叠复现）
 ```
 
 ---
@@ -626,7 +618,7 @@ AGENTS.md 是以 user 角色消息注入的，插件用的是 system prompt，�
 <details>
 <summary>退出后真的什么都不留吗？</summary>
 
-五段（L0 / L0.5 纪律 / L1 / 世界书 / 时间差）在退出后都返回空串，宿主会过滤空段。`awu_*` 工具同时全部卸载。数据文件仍然在磁盘上，但不参与任何提示词组装。
+五段（L0 / L0.5 纪律 / L1 / 世界书 / 时间差）在退出后都返回空串，宿主会过滤空段。按需挂载的 `awu_*` 工具会卸下；`awu_card_save` 仍常驻注册，但武装期关闭（调用返回 `not-armed`），对模型等效不可用。数据文件仍然在磁盘上，但不参与任何提示词组装。
 
 唯一的例外是预设段：预设是宿主侧文风层，不随角色退出（详见「分层注入」一节的说明）。
 
@@ -682,7 +674,7 @@ desktop profile 由 Electron 独占管理，CLI 会直接报 `managed exclusivel
 
 **你的卡不会因此丢东西**：`regex_scripts` **原样保留**在卡里（`data.regex_scripts` 与 `data.extensions.regex_scripts` 两个位置都不动），只是不被执行。导入预览会给一条告警说清这一条——留着字段是为了你将来导出/回灌酒馆时不缺东西，「以为它在工作」则用告警解决，而不是删数据。
 
-如果你依赖的是提示词侧的正则效果，请把规则改写进角色卡的 `system_prompt` 或世界书条目——那是我们能保证生效的地方。详见 `docs/DEVELOPMENT.md` §十三。
+如果你依赖的是提示词侧的正则效果，请把规则改写进角色卡的 `system_prompt` 或世界书条目——那是我们能保证生效的地方。
 
 </details>
 
@@ -715,7 +707,7 @@ desktop profile 由 Electron 独占管理，CLI 会直接报 `managed exclusivel
 - 对注入**零影响**：同一张卡去掉 `regex_scripts` 后，L1 与预览的文本**逐字相同**；
 - 字段**原样保留**：你将来把卡导出回酒馆，脚本还在。
 
-换句话说，看到的角色表现与「这张卡本来就没有正则脚本」完全一致。如果卡的表现依赖这些脚本（比如靠正则把某些词换成斜体、或替换成别的台词），那部分效果不会出现——想保留效果就把它改写成角色卡的人设描述，显示层的正则美化需要装 muv 系引擎（本插件不做第二套渲染器，原因见 `docs/DEVELOPMENT.md` §十三）。
+换句话说，看到的角色表现与「这张卡本来就没有正则脚本」完全一致。如果卡的表现依赖这些脚本（比如靠正则把某些词换成斜体、或替换成别的台词），那部分效果不会出现——想保留效果就把它改写成角色卡的人设描述，显示层的正则美化需要装 muv 系引擎（本插件不做第二套渲染器）。
 
 </details>
 

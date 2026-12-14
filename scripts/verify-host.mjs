@@ -42,7 +42,7 @@ const sandbox = await mkdtemp(join(tmpdir(), 'aiwu-host-'))
 process.env['AIWU_STORAGE_ROOT'] = sandbox
 // 预置卡种入会扫包内 presets/，这里是真实目录，保留
 
-const { Context, Service } = await import(pathToFileURL(join(root, 'node_modules', 'cordis', 'lib', 'index.js')).href)
+const { Context, Service } = await import('@deepseek-ai/cordis')
 const plugin = await import(lib('index.js'))
 /** 预览必须与真实注入逐字一致，所以直接拿纪律包常量做对照。 */
 const { DISCIPLINE_TEXT } = await import(lib('prompt.js'))

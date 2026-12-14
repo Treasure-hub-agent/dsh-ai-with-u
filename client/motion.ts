@@ -13,7 +13,7 @@
  *  - useFinePointer：细指针 + 可悬停（第 2 批的指针跟随高光要用，先落地，零副作用）
  *  - prefersReducedMotion / prefersReducedTransparency：纯读取，SSR 安全
  *
- * 不引 React 之外的依赖；不碰 DOM 结构；不读写别的插件的 DOM（PLUGIN-DEV-GUIDE §2.6）。
+ * 不引 React 之外的依赖；不碰 DOM 结构；不读写别的插件的 DOM。
  */
 import { useEffect, useRef, useState } from 'react'
 

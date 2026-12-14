@@ -101,15 +101,14 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs: number = 
       signal: timeout.signal,
     })
   } catch (error) {
+    clearTimeout(timer)
+    if (callerSignal !== undefined) callerSignal.removeEventListener('abort', onCallerAbort)
     // 调用方自己取消的：把原始的 abort 错误原样交还（语义归调用方，别冒充超时）
     if (abortedByCaller) throw error
     if (timeout.signal.aborted) {
       throw new Error(`请求超时（${timeoutMs / 1000} 秒）：${path}`)
     }
     throw new Error(`连不上宿主接口（${path}）：${error instanceof Error ? error.message : String(error)}`)
-  } finally {
-    clearTimeout(timer)
-    if (callerSignal !== undefined) callerSignal.removeEventListener('abort', onCallerAbort)
   }
 
   // 404 / 501 有两种截然不同的来源，必须分开：
@@ -124,7 +123,14 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs: number = 
   try {
     text = await res.text()
   } catch (error) {
+    if (abortedByCaller) throw error
+    if (timeout.signal.aborted) throw new Error(`请求超时（${timeoutMs / 1000} 秒）：${path}`)
     throw new Error(`读取宿主响应失败（${path}）：${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    // 计时器与取消监听必须覆盖到响应体读完：只覆盖 fetch(resolve 到响应头) 的话，
+    // 宿主先回头再卡体时按钮会永远 busy。
+    clearTimeout(timer)
+    if (callerSignal !== undefined) callerSignal.removeEventListener('abort', onCallerAbort)
   }
 
   if (text.trim() === '') {
@@ -200,8 +206,10 @@ export interface ActiveState {
 export interface OverviewBindingItem {
   sessionId: string
   character: string
-  /** ISO 时间戳；宿主 store 里可能还带 dead 标记，面板不关心，原样不声明 */
+  /** ISO 时间戳；宿主 store 里可能还带 dead 标记 */
   boundAt?: string
+  /** 绑定的角色已被删除：该会话按未启用处理，不能回落全局。 */
+  dead?: boolean
 }
 
 export interface OverviewBindings {
@@ -712,8 +720,11 @@ export interface SetModeResult {
  * `name` 用于「还没启用角色、但用户在角色簿里选了一张卡」的情况：带上它就写进那张卡的会话，
  * 不带且没有启用角色时宿主会退化成全局兜底（`scope: 'global'`），面板据此换提示文案。
  */
-export function setInteractionMode(mode: InteractionMode, name?: string): Promise<SetModeResult> {
-  return post<SetModeResult>(ROUTES.setMode, name === undefined || name === '' ? { mode } : { mode, name })
+export function setInteractionMode(mode: InteractionMode, name?: string, sessionId?: string): Promise<SetModeResult> {
+  const body: Record<string, unknown> = { mode }
+  if (name !== undefined && name !== '') body['name'] = name
+  if (sessionId !== undefined && sessionId.trim() !== '') body['sessionId'] = sessionId.trim()
+  return post<SetModeResult>(ROUTES.setMode, body)
 }
 
 /**
@@ -919,9 +930,10 @@ export function fetchDistillState(): Promise<DistillState> {
  * 宿主侧会给这次会话盖一个带过期的「允许 AI 落盘」标记——AI 的 `awu_card_save` 只在窗口内可用，
  * 过期自动失效，所以这个函数**总是先调**，再发送指令。
  */
-export function armDistill(kind: DistillKind = 'distill', name?: string): Promise<DistillArmResult> {
+export function armDistill(kind: DistillKind = 'distill', name?: string, sessionId?: string): Promise<DistillArmResult> {
   const body: Record<string, unknown> = { kind }
   if (name !== undefined && name.trim() !== '') body['name'] = name.trim()
+  if (sessionId !== undefined && sessionId.trim() !== '') body['sessionId'] = sessionId.trim()
   return post<DistillArmResult>(ROUTES.distillArm, body)
 }
 

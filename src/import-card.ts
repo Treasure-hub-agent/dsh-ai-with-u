@@ -1,7 +1,7 @@
 /**
  * AI WITH U · 酒馆卡导入（容器解析：PNG / CHARX(zip) / 裸 JSON）
  *
- * 设计边界（见 `docs/design/2026-10-30-card-import.md`）：
+ * 设计边界：
  *  - **纯函数、零 IO**：不读文件、不写盘、不打时间戳、不碰 store。调用方给 Buffer，这里只吐结构。
  *  - **零新依赖**：只用 `node:zlib`（CHARX 的 deflate、压缩 iTXt 都要它）。
  *  - **只负责容器与外壳**：把字节变成「CCv3 形状的对象」。34 字段旧卡 → CCv3 的迁移**不在这里**，
@@ -142,6 +142,7 @@ function scanPngTextChunks(buf: Buffer): { chunks: PngTextChunk[]; truncated: bo
   let truncated = false
   let offset = PNG_SIGNATURE.length
   let sawHeader = false
+  let decodedBytes = 0
 
   while (offset + 8 <= buf.length) {
     const length = buf.readUInt32BE(offset)
@@ -156,14 +157,31 @@ function scanPngTextChunks(buf: Buffer): { chunks: PngTextChunk[]; truncated: bo
     if (type === 'tEXt') {
       const zero = data.indexOf(0)
       if (zero > 0 && zero < data.length) {
-        chunks.push({
-          keyword: data.toString('latin1', 0, zero),
-          text: data.toString('latin1', zero + 1),
-        })
+        const keyword = data.toString('latin1', 0, zero)
+        if (isCardKeyword(keyword)) {
+          const text = data.toString('latin1', zero + 1)
+          decodedBytes += text.length
+          if (decodedBytes > IMPORT_LIMITS.maxCardBytes) {
+            throw new Error(`PNG 的卡片文本累计超过上限（${Math.round(IMPORT_LIMITS.maxCardBytes / 1024 / 1024)} MB），已拒绝`)
+          }
+          chunks.push({ keyword, text })
+        } else {
+          // 只记名字给错误文案用；正文不保留、不参与任何解码
+          chunks.push({ keyword, text: '' })
+        }
       }
     } else if (type === 'iTXt') {
-      const parsed = parseItxt(data)
-      if (parsed !== undefined) chunks.push(parsed)
+      const zero = data.indexOf(0)
+      const keyword = zero > 0 ? data.toString('latin1', 0, zero) : ''
+      if (keyword !== '' && !isCardKeyword(keyword)) {
+        chunks.push({ keyword, text: '' })
+      } else {
+        const parsed = parseItxt(data, IMPORT_LIMITS.maxCardBytes - decodedBytes)
+        if (parsed !== undefined) {
+          decodedBytes += parsed.text.length
+          chunks.push(parsed)
+        }
+      }
     }
 
     offset = dataEnd + 4
@@ -174,15 +192,24 @@ function scanPngTextChunks(buf: Buffer): { chunks: PngTextChunk[]; truncated: bo
   return { chunks, truncated }
 }
 
+/** 只认卡片文本 chunk；其它 tEXt/iTXt（评论、XMP、软件信息）既不保留也不解压。 */
+function isCardKeyword(keyword: string): boolean {
+  return (PNG_KEYWORDS as readonly string[]).includes(keyword)
+}
+
 /**
  * 解 iTXt：`keyword\0 flag(1) method(1) lang\0 translated\0 text`。
  *
  * flag=0 明文，flag=1 是 deflate 压缩。部分酒馆卡用 iTXt 存 `ccv3`，所以顺手支持。
  */
-function parseItxt(data: Buffer): PngTextChunk | undefined {
+function parseItxt(data: Buffer, maxBytes: number = IMPORT_LIMITS.maxCardBytes): PngTextChunk | undefined {
   const zero = data.indexOf(0)
   if (zero <= 0 || zero + 3 > data.length) return undefined
   const keyword = data.toString('latin1', 0, zero)
+  // 非卡片 keyword 直接跳过、绝不 inflate：攻击者可以在一次请求里塞上千个
+  // 8MB 输出的 iTXt chunk，只靠单块上限会被累计放大成 GB 级内存。
+  if (!isCardKeyword(keyword)) return undefined
+  if (maxBytes <= 0) throw new Error(`PNG 的卡片文本累计超过上限（${Math.round(IMPORT_LIMITS.maxCardBytes / 1024 / 1024)} MB），已拒绝`)
   const flag = data[zero + 1]
   let cursor = zero + 3
   const langEnd = data.indexOf(0, cursor)
@@ -196,7 +223,7 @@ function parseItxt(data: Buffer): PngTextChunk | undefined {
     try {
       // maxOutputLength 是必须的：iTXt 也接受 deflate，无上限时一张 65KB 的 PNG
       // 能解出 64MB+ 文本把宿主内存打爆（zip 路径早有这道闸，PNG 路径漏了）。
-      return { keyword, text: inflateSync(body, { maxOutputLength: IMPORT_LIMITS.maxCardBytes }).toString('utf8') }
+      return { keyword, text: inflateSync(body, { maxOutputLength: maxBytes }).toString('utf8') }
     } catch (error) {
       if (error instanceof RangeError) {
         throw new Error(`PNG 的 ${keyword} 段解压后超过上限（${Math.round(IMPORT_LIMITS.maxCardBytes / 1024 / 1024)} MB），已拒绝`)
@@ -422,14 +449,32 @@ function toCardV3(value: unknown, format: CardFormat, warnings: string[]): Chara
     warnings.push('这是 V2 卡（spec: chara_card_v2），已包成 V3 形状；character_book 结构兼容，原样带过来了')
   } else if (spec === '') {
     if (!isPlainObject(value.data)) {
-      const legacyHints = ['basic', 'voice', 'personality', 'relationship', 'memory_anchor', 'dynamic_state']
-      const looksLegacy = legacyHints.some(key => key in value)
-      throw new Error(looksLegacy
-        ? '这是本插件 v0.1 的旧格式卡（10 组中文键），不走导入通道：请放在 characters/ 目录里由迁移路径（normalizeCard）读入'
-        : '这个 JSON 不是酒馆卡：顶层既没有 spec、也没有 data（CCv3/V2 都要 data 对象）')
+      const legacyHints = ['basic', 'voice', 'relationship', 'memory_anchor', 'dynamic_state']
+      const looksLegacy = legacyHints.some(key => key in value && isPlainObject(value[key]))
+      if (!looksLegacy) {
+        // TavernAI V1：name/description/personality/scenario/first_mes/mes_example 都在顶层。
+        const v1Hints = ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example']
+        const looksV1 = typeof value.name === 'string'
+          && v1Hints.some(key => typeof value[key] === 'string')
+        if (looksV1) {
+          data = {}
+          for (const [key, item] of Object.entries(value)) {
+            if (key === 'spec' || key === 'spec_version' || key === 'data') continue
+            data[key] = item
+          }
+          warnings.push('这是 V1 酒馆卡（字段在顶层），已包成 V3 形状')
+        } else {
+          throw new Error(looksLegacy
+            ? '这是本插件 v0.1 的旧格式卡（10 组中文键），不走导入通道：请放在 characters/ 目录里由迁移路径（normalizeCard）读入'
+            : '这个 JSON 不是酒馆卡：顶层既没有 spec、也没有 data（CCv3/V2 都要 data 对象）')
+        }
+      } else {
+        throw new Error('这是本插件 v0.1 的旧格式卡（10 组中文键），不走导入通道：请放在 characters/ 目录里由迁移路径（normalizeCard）读入')
+      }
+    } else {
+      data = { ...value.data }
+      warnings.push('卡片缺 spec 字段，已按 V2 形状（data 对象）处理并补上 spec: chara_card_v3')
     }
-    data = { ...value.data }
-    warnings.push('卡片缺 spec 字段，已按 V2 形状（data 对象）处理并补上 spec: chara_card_v3')
   } else {
     throw new Error(`不认识的卡片 spec：${spec}（本插件只认 chara_card_v3 / chara_card_v2）`)
   }

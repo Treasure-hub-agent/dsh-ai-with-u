@@ -4,8 +4,7 @@
  * 职责边界（2026-10-30 22:00 调整）：
  *   - 本文件**只负责**：定位并读取 `distill/flow.md`、生成要发进当前会话的指令文本。
  *   - **卡片格式与校验已挂起**：主人拍板改成酒馆卡 CCv3（`spec: chara_card_v3`，含 `character_book`），
- *     原来的「10 组 34 字段 + V1–V13 校验」随格式一起重做。那部分设计存档在
- *     `docs/design/2026-10-30-distill-entry.md` §5.6 / §5.7 / 附录 B，等 tavern 格式定稿再回来。
+ *     原来的「10 组 34 字段 + V1–V13 校验」随格式一起重做，等 tavern 格式定稿再回来。
  *
  * 所以这里除「读一个 markdown 文件」之外**零 IO、零依赖**，也不会随格式变化而改。
  * @module dsh-ai-with-u/distill
@@ -14,7 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Store } from './store.js'
-import { normalizeCharacterName } from './store.js'
+import { CardExistsError, normalizeCharacterName } from './store.js'
 import {
   CARD_SPEC,
   CARD_SPEC_VERSION,
@@ -223,6 +222,10 @@ function isoNow(date: Date): string {
 export class DistillArm {
   private expiresAtMs: number | undefined
   private mounted = false
+  /** 武装绑定的根会话（面板从哪个会话点的蒸馏）；空 = 不绑定（旧调用兼容）。 */
+  private boundSessionId: string | undefined
+  /** 同一时刻只允许一次落卡，避免并发调用绕过「保存一次即失效」。 */
+  private saving = false
   private saved: { name: string; at: string } | undefined
   /** 本次时间窗的通道种类；未武装时恒为缺省 `distill`。 */
   private kind: DistillKind = 'distill'
@@ -248,7 +251,11 @@ export class DistillArm {
    *
    * `kind` 缺省 `distill`（向后兼容旧调用），`create` 是「自创角色 AI 补全」通道。
    */
-  arm(ttlMs: number = DISTILL_ARM_TTL_MS, kind: DistillKind = 'distill'): DistillArmSnapshot {
+  arm(
+    ttlMs: number = DISTILL_ARM_TTL_MS,
+    kind: DistillKind = 'distill',
+    sessionId?: string,
+  ): DistillArmSnapshot {
     if (!this.mounted) {
       const ok = this.hooks.mount()
       if (!ok) throw new Error('宿主未提供工具服务，无法武装 awu_card_save（写卡工具挂不上去）')
@@ -256,6 +263,9 @@ export class DistillArm {
     }
     const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.max(1000, Math.floor(ttlMs)) : DISTILL_ARM_TTL_MS
     this.kind = DISTILL_KINDS.includes(kind) ? kind : 'distill'
+    const bound = typeof sessionId === 'string' ? sessionId.trim() : ''
+    this.boundSessionId = bound === '' ? undefined : bound
+    this.saving = false
     this.expiresAtMs = this.now() + ttl
     return this.snapshot()
   }
@@ -264,6 +274,8 @@ export class DistillArm {
   disarm(): void {
     this.expiresAtMs = undefined
     this.kind = 'distill'
+    this.boundSessionId = undefined
+    this.saving = false
     if (!this.mounted) return
     this.mounted = false
     try {
@@ -278,6 +290,23 @@ export class DistillArm {
   markSaved(name: string): void {
     this.saved = { name, at: isoNow(new Date(this.now())) }
     this.disarm()
+  }
+
+  /**
+   * 开始一次落卡：校验武装/会话作用域并用 `saving` 原子占位。
+   * @returns false = 未武装、已过期、不是发起会话（含其子代理）、或已有保存在进行中。
+   */
+  tryBeginSave(sessionId?: string): boolean {
+    if (!this.armed || this.saving) return false
+    if (this.boundSessionId !== undefined && sessionId !== this.boundSessionId) return false
+    this.saving = true
+    return true
+  }
+
+  /** 结束一次落卡；成功时传名字会触发一次即失效，失败时保留窗口供模型重试。 */
+  endSave(savedName?: string): void {
+    this.saving = false
+    if (savedName !== undefined) this.markSaved(savedName)
   }
 
   snapshot(): DistillArmSnapshot {
@@ -390,7 +419,23 @@ export async function saveCardFromModel(store: Store, input: SaveCardRequest): P
     { spec: CARD_SPEC, spec_version: CARD_SPEC_VERSION, data: { ...data, name } },
     { fallbackName: name, from: 'distill', now: new Date() },
   )
-  const saved = await store.saveCard({ name, ccv3: card })
+  let saved: Awaited<ReturnType<Store['saveCard']>>
+  try {
+    // createOnly 在 Store 的角色锁内再查一次重名：外面的预检查只为了给模型
+    // 一份已有卡摘要，两个并发调用在锁外都看到"不存在"时由这里挡住第二个。
+    saved = await store.saveCard({ name, ccv3: card, createOnly: input.overwrite !== true })
+  } catch (error) {
+    if (error instanceof CardExistsError) {
+      const nowExisting = await store.readCardView(name)
+      return {
+        ok: false,
+        code: 'name-conflict',
+        error: `已有同名角色「${name}」，本次没有写盘。先问用户：改名，还是覆盖？要覆盖就带 overwrite: true 再调用一次。`,
+        ...(nowExisting === undefined ? {} : { existing: summarizeExistingCard(nowExisting) }),
+      }
+    }
+    throw error
+  }
   const view = toLegacyView(saved.card)
   const warnings: string[] = lengthWarnings(saved.card).map(w => w.message)
   const voice = isRecord(view.voice) ? view.voice : {}

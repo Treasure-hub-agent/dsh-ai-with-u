@@ -15,6 +15,8 @@
  * @module dsh-ai-with-u/tavern
  */
 
+import { createContext, Script } from 'node:vm'
+
 // ============================================================================ 常量
 
 export const CARD_SPEC = 'chara_card_v3'
@@ -46,8 +48,8 @@ export const LENGTH_LIMITS = {
 /**
  * 世界书默认值。
  *
- * ⏳ 这 4 个值**等 `06-tmp/tavern-study/REPORT.md` 出来再定稿**（设计文档 §4.3 的 W1/W6/W7/W10）。
- * 现在给的是「保守可用」的临时值，只改这里，不改调用方。
+ * 这 4 个值在 `docs/design/2026-10-30-tavern-card.md` §4.3 的 W1/W6/W7/W10 中定稿，
+ * 只改这里，不改调用方。
  */
 export const LORE_DEFAULTS = {
   /** 扫最近几条角色消息（近似 D0..Dn 槽位；`dsh-tavern` 默认 4、universal-worldbook 默认 3 槽）。 */
@@ -1211,6 +1213,7 @@ export function fromLegacyView(view: LegacyCardView, base?: CharacterCardV3 | Js
       ? list(bucket['要点'])
       : Object.values(bucket).flatMap(value => list(value))
     if (anchors.length > 0) aiwu.memoryAnchors = anchors
+    else delete aiwu.memoryAnchors
   }
   if (Object.keys(stateIn).length > 0) {
     const state: AiwuDynamicState = { ...(aiwu.dynamicState ?? {}) }
@@ -1313,10 +1316,50 @@ export interface MacroContext {
   random?: () => number
 }
 
-const COMMENT_MACRO = /\{\{\s*(\/\/[\s\S]*?|comment\s*:[\s\S]*?)\}\}/gu
 const SIMPLE_MACRO = /\{\{\s*(char|user)\s*\}\}/gu
 const LIST_MACRO = /\{\{\s*(random|pick)\s*:([^{}]*)\}\}/gu
 const ROLL_MACRO = /\{\{\s*roll\s*:\s*(?:1?d)?(\d+)\s*\}\}/giu
+
+/**
+ * 线性移除 `{{// ...}}` / `{{comment: ...}}`。
+ *
+ * 以前用 `/\{\{\s*(\/\/[\s\S]*?|comment\s*:[\s\S]*?)\}\}/` 全局替换：输入里有一堆
+ * 未闭合的 `{{//` 时，每个起点都会向后扫到字符串末尾，整体退化成平方复杂度
+ * （200 KB 约 2 秒，卡片文本可把主线程拖死）。手写扫描每个起点最多向后看一次。
+ */
+function stripCommentMacros(text: string): string {
+  let out = ''
+  let cursor = 0
+  while (cursor < text.length) {
+    const start = text.indexOf('{{', cursor)
+    if (start < 0) { out += text.slice(cursor); break }
+    let p = start + 2
+    while (p < text.length && /\s/u.test(text[p] ?? '')) p += 1
+    let bodyStart = -1
+    if (text.startsWith('//', p)) {
+      bodyStart = p + 2
+    } else if (text.startsWith('comment', p)) {
+      let q = p + 7
+      while (q < text.length && /\s/u.test(text[q] ?? '')) q += 1
+      if (text[q] === ':') bodyStart = q + 1
+    }
+    if (bodyStart < 0) {
+      out += text.slice(cursor, start + 2)
+      cursor = start + 2
+      continue
+    }
+    const end = text.indexOf('}}', bodyStart)
+    if (end < 0) {
+      // 未闭合：保留原文，从 `{{` 之后继续扫，绝不回头造成平方回溯
+      out += text.slice(cursor, start + 2)
+      cursor = start + 2
+      continue
+    }
+    out += text.slice(cursor, start)
+    cursor = end + 2
+  }
+  return out
+}
 
 /**
  * 拆分 `{{random:A,B,C}}` 的参数：支持 `\,` 转义逗号（酒馆写法），去空白。
@@ -1344,7 +1387,7 @@ function splitMacroList(body: string): string[] {
 export function expandMacros(text: string, ctx: MacroContext): string {
   if (typeof text !== 'string' || text === '') return ''
   const random = ctx.random ?? Math.random
-  let out = text.replace(COMMENT_MACRO, '')
+  let out = stripCommentMacros(text)
   out = out.replace(SIMPLE_MACRO, (_match, name: string) => (name === 'char' ? ctx.char : ctx.user))
   out = out.replace(LIST_MACRO, (_match, _kind: string, body: string) => {
     const items = splitMacroList(body)
@@ -1674,6 +1717,14 @@ const REGEX_SCAN_CHARS = 8000
  */
 const REGEX_MATCH_BUDGET_MS = 25
 
+/**
+ * `RegExp#test` 是同步原生代码，跑起来后计时器无法打断。`node:vm` 的
+ * `runInContext(..., { timeout })` 用 V8 脚本中断实现硬超时；上下文与脚本只创建一次。
+ */
+interface RegexVmContext { re: RegExp; haystack: string }
+const regexVmContext = createContext({ re: /(?:)/u, haystack: '' }) as unknown as RegexVmContext
+const regexVmTest = new Script('re.test(haystack)')
+
 /** 编译缓存上限：一张卡的 key 通常 < 200 条；超了整表丢弃重来，绝不无限增长。 */
 const REGEX_CACHE_LIMIT = 256
 
@@ -1748,6 +1799,9 @@ function unsafeRegex(pattern: string): boolean {
   // 反向引用：`(\w+)\1` / `(.)\1{9,}`
   if (/\\[1-9]/u.test(pattern)) return true
   if (countUnboundedQuantifiers(pattern) >= UNBOUNDED_QUANTIFIER_LIMIT) return true
+  // 四个以上可变量词（含 `{1,100}` 有界重复）也会灾难回溯；阈值 4 保留常见
+  // `\w+\s+\d+`（3 个），同时挡住 `.*.*.*.*x` / `a{1,100}×4`。
+  if (countVariableQuantifiers(pattern) >= 4) return true
 
   // 逐层扫「有括号的分组 + 紧跟它的重复量词」，判断组内是否自带多义/重复。
   // 只扫一层（`[^()]*`）：嵌套分组由它自己那一层命中，不必递归。
@@ -1771,6 +1825,19 @@ function unsafeRegex(pattern: string): boolean {
 function countUnboundedQuantifiers(pattern: string): number {
   const bare = pattern.replace(/\\[\s\S]/gu, '\u0001').replace(/\[[^\]]*\]/gu, '\u0002')
   return (bare.match(/[+*]|\{\d+,\}/gu) ?? []).length
+}
+
+/** 数可变量词：`*` / `+` / `{n,}` / `{n,m}`（上限 > 下限）。同样先剥掉转义与字符类。 */
+function countVariableQuantifiers(pattern: string): number {
+  const bare = pattern.replace(/\\[\s\S]/gu, '\u0001').replace(/\[[^\]]*\]/gu, '\u0002')
+  let count = (bare.match(/[+*]/gu) ?? []).length
+  for (const match of bare.matchAll(/\{(\d+)(?:,(\d*))?\}/gu)) {
+    if (match[2] === undefined) continue
+    const min = Number(match[1])
+    const max = match[2] === '' ? Number.POSITIVE_INFINITY : Number(match[2])
+    if (max > min) count += 1
+  }
+  return count
 }
 
 /**
@@ -1810,19 +1877,22 @@ function matchesKey(key: string, text: string, entry: CharacterBookEntry): boole
     // 用户写坏正则：退化成字面量匹配（不抛错，否则整轮对话进不去）
     if (compiled === undefined) return literalHit()
     const haystack = text.length > REGEX_SCAN_CHARS ? text.slice(0, REGEX_SCAN_CHARS) : text
-    const startedAt = Date.now()
-    const matched = compiled.regex.test(haystack)
-    const elapsed = Date.now() - startedAt
-    // 预算超支：本次结果照用（已经算出来了），但把这个写法记下来，之后一律字面量 +
-    // 留一条可诊断的 stderr（带上写法与扫描长度，方便定位是哪张卡）。
-    if (elapsed > REGEX_MATCH_BUDGET_MS && !expensiveRegexKeys.has(compiled.cacheKey)) {
-      expensiveRegexKeys.add(compiled.cacheKey)
-      process.stderr.write(
-        `[ai-with-u] 世界书正则超出单次匹配预算（${elapsed}ms > ${REGEX_MATCH_BUDGET_MS}ms，扫描 ${haystack.length} 字符）：`
-        + `/${pattern}/${flags} 之后一律按字面量匹配（不删正文，只退化为包含匹配）\n`,
-      )
+    regexVmContext.re = compiled.regex
+    regexVmContext.haystack = haystack
+    try {
+      return regexVmTest.runInContext(regexVmContext as never, { timeout: REGEX_MATCH_BUDGET_MS }) === true
+    } catch (error) {
+      // 硬超时（或 vm 执行异常）：本次就退回字面量，并把写法记下来，之后不再进正则路径。
+      if (!expensiveRegexKeys.has(compiled.cacheKey)) {
+        expensiveRegexKeys.add(compiled.cacheKey)
+        const reason = error instanceof Error ? error.message : String(error)
+        process.stderr.write(
+          `[ai-with-u] 世界书正则执行超出 ${REGEX_MATCH_BUDGET_MS}ms 预算（${reason}，扫描 ${haystack.length} 字符）：`
+          + `/${pattern}/${flags} 之后一律按字面量匹配（不删正文，只退化为包含匹配）\n`,
+        )
+      }
+      return literalHit()
     }
-    return matched
   }
   const extensions = entryExtensions(entry)
   const wholeWord = extensions['match_whole_words'] === true || extensions['matchWholeWords'] === true

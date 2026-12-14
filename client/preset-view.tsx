@@ -712,8 +712,8 @@ export function PresetPanel(props: PresetPanelProps): JSX.Element {
   // 确认层是第二层 role="dialog"：焦点压栈到它上面，Tab 只在卡里循环，关掉后回到原处。
   // 顺序不能换（同 card-editor.tsx:270-283），且必须无条件调用 hook。
   useRestoreFocus(confirmLeave)
-  useInitialFocus(confirmRef, confirmLeave)
-  useFocusTrap(confirmRef, confirmLeave)
+  useInitialFocus(confirmRef, confirmPresence.mounted)
+  useFocusTrap(confirmRef, confirmPresence.mounted)
 
   /**
    * 确认层正文：编辑视图与导入视图的草稿性质不同，分开两句。

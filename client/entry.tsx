@@ -63,9 +63,8 @@ type PanelProps = ComponentProps<typeof CharacterPanel>
  *
  * 为什么必须有：`sidebar.footer.action` 的 slot entry 一旦在渲染期抛错，React 会卸载
  * 整棵子树，宿主那边表现为「侧栏席位整块消失」——用户看不到任何提示，日志里也只有
- * 一条被吞掉的 warn（同款事故见 `docs/PLUGIN-DEV-GUIDE.md` §2.6「抛错的 slot entry
- * 会整块空白」，以及 `scripts/verify-bundle.mjs` 文件头记录的那次「CSS 模板串被截断
- * → 模块初始化抛错 → 宿主静默跳过整个插件」）。
+ * 一条被吞掉的 warn（同款事故也见 `scripts/verify-bundle.mjs` 文件头记录的那次
+ * 「CSS 模板串被截断 → 模块初始化抛错 → 宿主静默跳过整个插件」）。
  *
  * 降级 UI 刻意保持极简：不依赖面板的任何 state / context / 服务，只用 `.awu-layer`
  * （它自己带 `--awu-*` 令牌）与 `.awu-btn`，所以**即使面板 CSS 也没注入成功**，

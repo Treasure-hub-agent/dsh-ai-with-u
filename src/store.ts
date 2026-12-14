@@ -274,6 +274,12 @@ export function normalizeCharacterName(name: string): string {
   if (/[:*?"<>|]/u.test(trimmed)) {
     throw new Error(`角色名不能包含 Windows 非法字符 : * ? " < > |：${trimmed}`)
   }
+  // 内部锁与队列以 `#` 开头的键（`#index` / `#sessions` / `#presets`）串行化。
+  // 角色名如果也能以 `#` 开头，`#index` 这种名字会和内部队列撞名，保存卡时
+  // `saveCard → touchIndex` 在同一个队列上自锁，后续所有写入永久挂起。
+  if (trimmed.startsWith('#')) {
+    throw new Error(`角色名不能以 # 开头（这是内部保留前缀）：${trimmed}`)
+  }
   // eslint-disable-next-line no-control-regex -- 故意的：控制字符必须拦
   if (/[\u0000-\u001f\u007f]/u.test(trimmed)) {
     throw new Error(`角色名不能包含控制字符：${JSON.stringify(trimmed)}`)
@@ -444,6 +450,19 @@ export interface SaveCardInput {
   card?: unknown
   /** 原始 CCv3。没给 card 时以它为底；给了 card 时它当底做结构覆盖。 */
   ccv3?: unknown
+  /**
+   * 只允许新建（重名即失败）。给模型写卡这类「可能被并发调用」的入口用，
+   * 存在性检查必须和写盘在同一把角色锁内完成。
+   */
+  createOnly?: boolean
+}
+
+/** `createOnly` 撞上已有同名角色：调用方据此返回 name-conflict（包含已有卡摘要）。 */
+export class CardExistsError extends Error {
+  constructor(readonly name: string) {
+    super(`已存在同名角色「${name}」`)
+    this.name = 'CardExistsError'
+  }
 }
 
 /**
@@ -622,6 +641,7 @@ export class Store {
    * **有 `.corrupt-` 备份的卡即使 card.json 已被改名，也保留索引条目**。
    */
   async ensureIndex(): Promise<{ index: Record<string, IndexEntry>; rebuilt: boolean; broken: string[] }> {
+    return this.locked('#index', async () => {
     const broken: string[] = []
     let index = await this.readIndex()
     const dirRoot = join(this.root, CHARACTERS_DIR)
@@ -695,14 +715,10 @@ export class Store {
         if (rebuilt[name] === undefined) rebuilt[name] = entry
       }
       index = rebuilt
-      // 索引回写与 `touchIndex` / `deleteCharacter` **抢同一把 `#index` 锁**：
-      // 旧实现是锁外裸写，两个实例（桌面 + web profile）同时「扫描目录 → 重建 → 原子写」时，
-      // 后写的会把对方刚落盘的条目整份覆盖掉（实测表现：刚存的新卡在列表里闪一下就没了）。
-      await this.locked('#index', async () => {
-        await atomicWrite(join(this.root, INDEX_FILE), `${JSON.stringify(rebuilt, null, 2)}\n`)
-      })
+      await atomicWrite(join(this.root, INDEX_FILE), `${JSON.stringify(rebuilt, null, 2)}\n`)
     }
     return { index, rebuilt: needsRebuild, broken }
+    })
   }
 
   private async touchIndex(name: string, source?: string, lastActive?: string): Promise<void> {
@@ -789,6 +805,7 @@ export class Store {
       // 保存前挡住「仅大小写/编码不同」的重名，比事后修补便宜得多。
       await this.assertNoCaseVariant(safe)
       const existingRaw = await readJson<Json>(this.cardPath(safe))
+      if (input.createOnly === true && existingRaw !== undefined) throw new CardExistsError(safe)
       const base = isRecord(input.ccv3) ? input.ccv3 : existingRaw
       const hasCard = input.card !== undefined && isRecord(input.card)
       const hasCcv3 = input.ccv3 !== undefined && isRecord(input.ccv3)
@@ -1932,7 +1949,9 @@ export class Store {
   }
 
   async writeActive(state: ActiveState): Promise<void> {
-    await atomicWrite(join(this.root, ACTIVE_FILE), `${JSON.stringify(state, null, 2)}\n`)
+    await this.locked('#active', async () => {
+      await atomicWrite(join(this.root, ACTIVE_FILE), `${JSON.stringify(state, null, 2)}\n`)
+    })
   }
 
   // ---------------------------------------------------------------- 预置卡墓碑

@@ -258,7 +258,12 @@ export function buildRoutes(
             /** 当前会话的绑定（没绑定 / 没带 sessionId 时为 null） */
             current: currentBinding === undefined
               ? null
-              : { sessionId: querySessionId, character: currentBinding.character, boundAt: currentBinding.boundAt },
+              : {
+                sessionId: querySessionId,
+                character: currentBinding.character,
+                boundAt: currentBinding.boundAt,
+                dead: currentBinding.dead === true,
+              },
             /** 当前会话最终用哪个角色（会话绑定 > 全局启用 > 未启用） */
             effective: {
               character: target.character ?? '',
@@ -268,6 +273,7 @@ export function buildRoutes(
               sessionId,
               character: binding.character,
               boundAt: binding.boundAt,
+              dead: binding.dead === true,
             })),
           },
           stats: {
@@ -663,7 +669,7 @@ export function buildRoutes(
         if (querySessionId !== '') {
           const character = prompt.characterForSession(querySessionId)
           if (character !== undefined) {
-            const result = await prompt.applyInteractionMode(mode, character)
+            const result = await prompt.applyInteractionMode(mode, character, querySessionId)
             send(res, 200, {
               ok: true, active: result.active, name: character, mode,
               sessionId: querySessionId, scope: 'session',
@@ -889,7 +895,8 @@ export function buildRoutes(
         const name = typeof body['name'] === 'string' ? body['name'].trim() : ''
         // 先读指令再武装：流程文件缺失时不要先把写卡权力开出去
         const flow = await distillFlowInfo(kind, name)
-        const snapshot = arm.arm(undefined, kind)
+        const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : ''
+        const snapshot = arm.arm(undefined, kind, sessionId === '' ? undefined : sessionId)
         send(res, 200, {
           ok: true,
           armed: snapshot.armed,

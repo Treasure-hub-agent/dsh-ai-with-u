@@ -1138,6 +1138,9 @@ section('V27 · 存储硬化：跨实例锁 / BOM / 旧卡备份 / 孤儿索引 
       { name: '反向引用 (a+)\\1b', pattern: '(a+)\\1b', text: 'a'.repeat(12) + 'b' },
       { name: '反向引用 (\\w+)\\1', pattern: '(\\w+)\\1', text: 'abababab' },
       { name: '无界量词堆叠（多项式族）', pattern: 'a*a*a*a*a*a*a*a*a*b', text: 'a'.repeat(20) + 'b' },
+      { name: '四个无界量词 (.*.*.*.*x)', pattern: '.*.*.*.*x', text: 'a'.repeat(60) },
+      { name: '四个无界量词 (a*a*a*a*b)', pattern: 'a*a*a*a*b', text: 'a'.repeat(100) },
+      { name: '四个有界量词 (a{1,100}×4)', pattern: 'a{1,100}a{1,100}a{1,100}a{1,100}b', text: 'a'.repeat(100) },
     ]
     for (const row of REDOS) {
       const started = Date.now()

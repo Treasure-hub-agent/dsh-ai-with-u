@@ -73,8 +73,8 @@ function disciplineLabel(value: string | undefined, t: Translate): string {
  *
  * `onClose` 只给底部「关闭」用；Esc / 点遮罩由外面那层 `Overlay` 处理。
  */
-export function PromptPreview(props: { t: Translate; onClose: () => void }): JSX.Element {
-  const { t, onClose } = props
+export function PromptPreview(props: { t: Translate; onClose: () => void; sessionId?: string }): JSX.Element {
+  const { t, onClose, sessionId = '' } = props
 
   const [data, setData] = useState<PreviewData | undefined>(undefined)
   const [loading, setLoading] = useState(true)
@@ -94,7 +94,7 @@ export function PromptPreview(props: { t: Translate; onClose: () => void }): JSX
     setLoading(true)
     setError('')
     setUnavailable(false)
-    void fetchPreview()
+    void fetchPreview(sessionId)
       .then(raw => {
         if (!aliveRef.current) return
         setData(normalizePreview(raw))
@@ -106,7 +106,7 @@ export function PromptPreview(props: { t: Translate; onClose: () => void }): JSX
         else setError(errorText(e))
       })
       .finally(() => { if (aliveRef.current) setLoading(false) })
-  }, [])
+  }, [sessionId])
 
   // 打开即读一次；面板里的数据只在点「刷新」时变，免得看的时候自己跳
   useEffect(() => { load() }, [load])

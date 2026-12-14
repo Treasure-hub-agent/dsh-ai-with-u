@@ -443,6 +443,16 @@ console.log('裸 JSON：')
     'normalizeCard',
   )
 
+  // TavernAI V1：字段在顶层（没有 spec / data），应包成 V3 而不是误判成本插件旧卡
+  const v1 = parseCardBuffer(Buffer.from(JSON.stringify({
+    name: 'V1卡',
+    description: 'V1 描述',
+    personality: 'V1 性格',
+    first_mes: 'V1 开场',
+  }), 'utf8'), 'v1.json')
+  eq('V1 顶层字段卡 → data.name', v1.card.data.name, 'V1卡')
+  truthy('V1 顶层字段卡有告警', v1.warnings.some(w => w.includes('V1')))
+
   // 不是卡
   throws('普通 JSON', () => parseCardBuffer(Buffer.from('{"hello":1}', 'utf8'), 'x.json'), '不是酒馆卡')
 

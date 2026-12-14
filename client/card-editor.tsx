@@ -420,8 +420,8 @@ export function CardEditor(props: {
   useInitialFocus(editorRef, !layerExit.leaving && !closing)
   useFocusTrap(editorRef, !layerExit.leaving && !closing)
   useRestoreFocus(confirmLeave)
-  useInitialFocus(confirmRef, confirmLeave)
-  useFocusTrap(confirmRef, confirmLeave && !layerExit.leaving)
+  useInitialFocus(confirmRef, confirmPresence.mounted)
+  useFocusTrap(confirmRef, confirmPresence.mounted && !layerExit.leaving)
 
   const structureDirty = useMemo(() => isDirty(card, draft), [card, draft])
   const loreDirty = useMemo(() => JSON.stringify(lore) !== loreBase, [lore, loreBase])
@@ -467,8 +467,16 @@ export function CardEditor(props: {
   }
 
   // 父级请求关闭（点侧栏入口 / 点遮罩收起面板）：不直接卸载，先走同一套未保存确认
+  // 只响应「打开之后新增的信号」：closeSignal 是父级累计数字，上一次编辑留下的
+  // 非零值不能让新打开的编辑器一挂载就自我关闭。
+  const closeSignalSeen = useRef(closeSignal ?? 0)
   useEffect(() => {
-    if (closeSignal === undefined || closeSignal <= 0) return
+    if (closeSignal === undefined) return
+    if (closeSignal <= closeSignalSeen.current) {
+      closeSignalSeen.current = closeSignal
+      return
+    }
+    closeSignalSeen.current = closeSignal
     requestClose()
     // 只认信号变化：requestClose 每次 render 都是新函数，放进依赖会循环触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
