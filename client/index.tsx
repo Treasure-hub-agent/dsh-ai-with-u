@@ -2146,36 +2146,67 @@ const RAIL_MAX_WIDTH = 96
  * 时**无条件** `setWide(propWide)`，把实测值覆盖掉 —— 只要宿主在收起动画中先传了
  * `wide: true`，36px 轨道就会重新塞进 44px 的两行按钮（正是这段注释描述过的线上事故）。
  * 现在只剩一条来源：`measure()`；prop 只参与「量不到时」的兜底。
+ *
+ * **2026-12-14（DSH 0.3.0-rc.1 死锁修复）**：光量自己会死锁。启动时序里壳先以
+ * collapsed=true 渲染一帧（标题栏 settled 动画流程），把本组件种进窄轨（文字不进 DOM、
+ * `[data-rail=true]` 规则锁死 `flex:0 0 auto; width:36px`）；壳恢复展开后重传 `wide:true`
+ * 也救不回来——state 不回 prop，而实测永远是 36 < 96。所以 measure 改为：自身宽度
+ * 达标就宽；自身不足（含被自家窄轨规则锁死的 36px）时，**向上找第一个有布局盒的
+ * 祖先量可用宽度**（`display:contents` 祖先没有盒，壳容器才是真实可用宽）。真正收起
+ * 的窄轨里容器 ≈ 内容宽（36px 量级），照样判窄，不会复活旧事故。
  */
 function useWideLayout(ref: React.RefObject<HTMLElement | null>, propWide: boolean | undefined): boolean {
   // 首帧用 prop 猜；拿不到 prop 时先按窄轨渲染，量完再纠正
   const guess = propWide === undefined ? false : propWide
   const [wide, setWide] = useState(guess)
 
-  useEffect(() => {
+  const measure = useCallback((): void => {
     const el = ref.current
     if (el === null) {
       setWide(guess)
-      return undefined
+      return
     }
 
-    const measure = (): void => {
-      const width = el.getBoundingClientRect().width
-      const next = width > 0 ? width >= RAIL_MAX_WIDTH : (propWide === undefined ? false : propWide)
-      // 同值不落 state：ResizeObserver 每次回调都 setWide 会白排一次渲染
-      setWide(current => (current === next ? current : next))
+    /** 第一个 getBoundingClientRect 有真实宽度的祖先（contents 祖先没有盒，跳过）。 */
+    const availableWidth = (): number => {
+      let node: HTMLElement | null = el.parentElement
+      while (node !== null) {
+        const w = node.getBoundingClientRect().width
+        if (w > 0) return w
+        node = node.parentElement
+      }
+      return 0
     }
 
+    const own = el.getBoundingClientRect().width
+    // 自身够宽（宽态下 layer 就是 flex 拉伸的容器宽）直接用；
+    // 自身不足（含被窄轨规则锁死的 36px）改量容器可用宽。
+    const width = own >= RAIL_MAX_WIDTH ? own : availableWidth()
+    const next = width > 0 ? width >= RAIL_MAX_WIDTH : (propWide === undefined ? false : propWide)
+    // 同值不落 state：ResizeObserver 每次回调都 setWide 会白排一次渲染
+    setWide(current => (current === next ? current : next))
+  }, [ref, propWide, guess])
+
+  // **每次渲染后都量一次** —— 这是破 0.3.0 死锁的关键触发点：壳从收起恢复展开后
+  // 重传 wide:true 时，effect 依赖（ref/propWide/guess）可能一个都没变，唯一的变化
+  // 是「一次新渲染」本身；没有这里，被窄轨锁死的 36px 就永远等不到重新量测。
+  // 同值不落 state，天然收敛不会循环。
+  useEffect(() => {
     measure()
+  })
 
+  // 尺寸监听兜底：不靠重渲染的宽度变化（收起/展开动画）也要跟得上
+  useEffect(() => {
+    const el = ref.current
+    if (el === null) return undefined
     if (typeof ResizeObserver === 'function') {
-      const observer = new ResizeObserver(measure)
+      const observer = new ResizeObserver(() => measure())
       observer.observe(el)
       return () => observer.disconnect()
     }
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [ref, propWide, guess])
+  }, [ref, measure])
 
   return wide
 }

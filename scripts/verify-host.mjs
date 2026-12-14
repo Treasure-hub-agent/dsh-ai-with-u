@@ -132,7 +132,10 @@ try { await pluginFiber } catch (error) { applyError = applyError ?? error }
 await new Promise(r => setTimeout(r, 900))
 
 // ---------------------------------------------------------------- 断言
-check(app.registry.size > 0, `插件已进入 registry（${app.registry.size} 个条目）`)
+// 2026-12-14 踩坑：cordis 4.0.0-rc.15 起 registry 不再是 Map（没有 .size），
+// 只有 keys/values/entries/forEach —— 计数统一走 keys()，新旧版本都兼容。
+const registryCount = [...app.registry.keys()].length
+check(registryCount > 0, `插件已进入 registry（${registryCount} 个条目）`)
 // FiberState：0 PENDING / 1 LOADING / 2 ACTIVE / 3 RELOADING / 4 UNLOADING / 5 FAILED
 check(pluginFiber?.state === 2, `插件 fiber 达到 ACTIVE(2)，实际 ${pluginFiber?.state}`)
 
