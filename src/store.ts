@@ -3,7 +3,7 @@
  *
  * 磁盘格式（v0.2.0 起）：
  *   {root}/_index.json                       角色索引（path 只存相对路径）
- *   {root}/characters/<角色名>/card.json     **酒馆卡 CCv3**（旧 34 字段卡读时归一，首次写盘落成 CCv3）
+ *   {root}/characters/<角色名>/card.json     **酒馆卡 CCv3 + schema 2**（旧 34 字段 / v1 卡读时归一，首次写盘落成 CCv3）
  *   {root}/characters/<角色名>/card.v1.bak.json  旧卡原件（首次迁移前写一次，回滚用）
  *   {root}/characters/<角色名>/diary.md      日记（按天分组：时间线 + 心情札记）
  *   {root}/characters/<角色名>/session.json  会话状态
@@ -12,7 +12,7 @@
  * 三条铁律（v0.2.0 新增，见 docs/design/2026-10-30-tavern-card.md）：
  *   1. **读时归一**：盘上是旧格式也能读（`normalizeCard` 在内存里补成 CCv3），
  *      只有真正写盘时才落成 CCv3——所以旧卡不会在"某次升级后凭空消失"。
- *   2. **保存契约 C7**：`saveCard({name, card?, ccv3?})`——`card` 是旧 34 字段结构视图（编辑面），
+ *   2. **保存契约 C7**：`saveCard({name, card?, ccv3?})`——`card` 是 schema 2 粗颗粒编辑视图（也兼容旧 34 字段视图入参），
  *      `ccv3` 是原始 CCv3；结构是权威、原生是投影；`extensions.aiwu` 与 `character_book` 一律原样保留。
  *   3. **写盘按角色串行**（`locked`）：`atomicWrite` 只防半个文件，防不了"读-改-写"丢更新；
  *      同一角色的写操作排队执行，跨角色并行。
@@ -29,10 +29,10 @@ import { homedir } from 'node:os'
 import {
   type CharacterCardV3,
   type CardData,
-  type LegacyCardView,
+  type CardView,
   normalizeCard,
-  toLegacyView,
-  fromLegacyView,
+  toCardView,
+  fromCardView,
   cardName,
   cardSource,
   collectCardWarnings,
@@ -109,6 +109,8 @@ export const PRESETS_ACTIVE_FILE = '_presets_active.json'
 export const CHARACTERS_DIR = 'characters'
 /** 旧格式卡的原件备份（首次迁移写一次，回滚用）。 */
 export const BACKUP_FILE = 'card.v1.bak.json'
+/** v0.6.0：旧 schema 1 的 CCv3 在首次写回 schema 2 之前的备份（回滚用）。 */
+export const AIWU_V1_BACKUP_FILE = 'card.aiwu-v1.bak.json'
 /** 损坏文件的改名前缀（不静默当成"不存在"）。 */
 export const CORRUPT_PREFIX = 'card.json.corrupt-'
 
@@ -446,7 +448,7 @@ export interface TurnCommitResult {
 /** `saveCard` 的入参（C7 三键契约）。 */
 export interface SaveCardInput {
   name: string
-  /** 旧 34 字段结构视图（编辑面）。给了就重投影原生字段。 */
+  /** schema 2 编辑视图（也兼容旧 34 字段视图）。给了就重投影原生字段。 */
   card?: unknown
   /** 原始 CCv3。没给 card 时以它为底；给了 card 时它当底做结构覆盖。 */
   ccv3?: unknown
@@ -480,7 +482,7 @@ export interface SaveCardResult {
 /** 列表项：`card` 是旧视图（面板读它），`ccv3` 是完整对象（世界书等原生字段从这走）。 */
 export interface CharacterListItem {
   name: string
-  card: LegacyCardView
+  card: CardView
   ccv3: CharacterCardV3
   source: string
   lastActive: string
@@ -512,6 +514,7 @@ export class Store {
 
   cardPath(name: string): string { return join(this.dir(name), 'card.json') }
   backupPath(name: string): string { return join(this.dir(name), BACKUP_FILE) }
+  aiwuV1BackupPath(name: string): string { return join(this.dir(name), AIWU_V1_BACKUP_FILE) }
   diaryPath(name: string): string { return join(this.dir(name), 'diary.md') }
   sessionPath(name: string): string { return join(this.dir(name), 'session.json') }
 
@@ -741,7 +744,7 @@ export class Store {
     for (const [name, entry] of Object.entries(index)) {
       const ccv3 = await this.readCcV3(name)
       if (ccv3 === undefined) continue
-      const view = toLegacyView(ccv3)
+      const view = toCardView(ccv3)
       const diary = await this.readDiary(name)
       const session = await this.readSession(name)
       out.push({
@@ -758,19 +761,16 @@ export class Store {
   }
 
   /**
-   * 读角色卡的**旧 34 字段视图**（面板编辑面，也是既有调用方的默认形状）。
-   *
-   * 为什么默认给旧视图：`web.ts` / `tools.ts` / 面板 / 既有自检全都按 `card.basic` 这种形状读，
-   * 读接口保持旧形状 = 92 项会话自检与前端一行都不用改（Lead 2026-10-30 决策 A）。
+   * 读角色卡的 **schema 2 粗颗粒编辑视图**（面板 / 工具消费，9 组 18 字段）。
    * 完整 CCv3 走 {@link Store.readCcV3}。
    */
-  async readCard(name: string): Promise<LegacyCardView | undefined> {
+  async readCard(name: string): Promise<CardView | undefined> {
     const card = await this.readCcV3(name)
-    return card === undefined ? undefined : toLegacyView(card)
+    return card === undefined ? undefined : toCardView(card)
   }
 
   /** `readCard` 的别名（语义更直白，给新代码用）。 */
-  async readCardView(name: string): Promise<LegacyCardView | undefined> {
+  async readCardView(name: string): Promise<CardView | undefined> {
     return this.readCard(name)
   }
 
@@ -809,11 +809,11 @@ export class Store {
       const base = isRecord(input.ccv3) ? input.ccv3 : existingRaw
       const hasCard = input.card !== undefined && isRecord(input.card)
       const hasCcv3 = input.ccv3 !== undefined && isRecord(input.ccv3)
-      if (!hasCard && !hasCcv3) throw new Error('保存角色卡需要 card（旧 34 字段视图）或 ccv3（完整 CCv3）之一')
+      if (!hasCard && !hasCcv3) throw new Error('保存角色卡需要 card（schema 2 编辑视图）或 ccv3（完整 CCv3）之一')
 
       let next: CharacterCardV3
       if (hasCard && isRecord(input.card)) {
-        next = fromLegacyView(input.card as LegacyCardView, base as CharacterCardV3 | Json | undefined)
+        next = fromCardView(input.card as CardView, base as CharacterCardV3 | Json | undefined)
       } else {
         next = normalizeCard(base, { fallbackName: safe })
       }
@@ -869,6 +869,19 @@ export class Store {
       const backup = this.backupPath(name)
       if (!existsSync(backup)) {
         await atomicWrite(backup, `${JSON.stringify(onDisk, null, 2)}\n`)
+      }
+    } else if (isRecord(onDisk) && onDisk['spec'] === 'chara_card_v3' && isRecord(onDisk['data'])) {
+      // v0.6.0：旧 schema 1 的 CCv3 在首次写回 schema 2 前留原件（已 schema 2 的不再重复备份）。
+      const data = onDisk['data'] as Json
+      const ext = isRecord(data['extensions']) ? data['extensions'] : {}
+      const aiwu = isRecord(ext['aiwu']) ? ext['aiwu'] : undefined
+      const oldSchema = aiwu !== undefined && (aiwu['schema'] !== 2
+        || ['basic', 'voice', 'personality', 'relationship', 'world', 'interactionPref'].some(key => isRecord(aiwu[key])))
+      if (oldSchema) {
+        const backup = this.aiwuV1BackupPath(name)
+        if (!existsSync(backup)) {
+          await atomicWrite(backup, `${JSON.stringify(onDisk, null, 2)}\n`)
+        }
       }
     }
     await atomicWrite(this.cardPath(name), `${JSON.stringify(card, null, 2)}\n`)
@@ -1410,13 +1423,11 @@ export class Store {
   async relationState(name: string): Promise<RelationState> {
     const safe = normalizeName(name)
     const card = await this.readCcV3(safe)
-    const view = card === undefined ? undefined : toLegacyView(card)
+    const view = card === undefined ? undefined : toCardView(card)
     const session = await this.readSession(safe)
     const diary = await this.readDiary(safe)
-    const rel = view?.['relationship']
-    const startText = isRecord(rel)
-      ? Object.values(rel).map(v => (Array.isArray(v) ? v.join('；') : String(v ?? ''))).join('；')
-      : ''
+    const relText = view?.profile?.['关系与称呼']
+    const startText = typeof relText === 'string' ? relText : ''
     const baseline = relationBaseline(startText)
     const turns = Number(session?.turn_count ?? 0) || 0
     const diaryCount = diary.reduce((n, d) => n + d.timeline.length + d.notes.length, 0)
@@ -1482,11 +1493,7 @@ export class Store {
   private async startBand(name: string): Promise<RelationBand> {
     const card = await this.readCcV3(name)
     if (card === undefined) return '认识'
-    const rel = toLegacyView(card)['relationship']
-    const text = isRecord(rel)
-      ? Object.values(rel).map(v => (Array.isArray(v) ? v.join('；') : String(v ?? ''))).join('；')
-      : ''
-    return relationBaseline(text)
+    return relationBaseline(toCardView(card).profile?.['关系与称呼'] ?? '')
   }
 
   // ---------------------------------------------------------------- 指令：换一句开场
@@ -2236,4 +2243,4 @@ export function expandHome(value: string): string {
 }
 
 /** 重新导出，方便其它模块不需要再 import tavern。 */
-export type { CharacterCardV3, CardData, LegacyCardView }
+export type { CharacterCardV3, CardData, CardView }

@@ -17,7 +17,7 @@
 1. 这份手册的**绝对路径**（先用你的文件读取工具完整读一遍，再动手）；
 2. 要补全的**骨架卡名字**。
 
-骨架卡里通常只有三样：**姓名 / 身份 / 一句话背景**（面板「新建角色」的最小填写量）。
+骨架卡里通常只有三样：**姓名 / 一句话身份 / 身份与经历**（面板「新建角色」的最小填写量）。
 别的键基本是空的——这不是卡坏了，是**留给你补的**。
 
 如果指令里没给名字，或者给的名字你在角色簿里找不到：**先问用户是哪一张卡**，别自己挑，
@@ -26,7 +26,7 @@
 ### 0.2 你能读卡，但要看清楚读到什么
 
 - 你有 `awu_whoami`：它给**当前启用角色的**基本信息（名字、关系设定、交互模式、累计轮次）。
-- `awu_whoami` **不会**给你完整字段：它不返回 34 个字段的全文，也不返回世界书。
+- `awu_whoami` **不会**给你完整字段：它不返回 schema 2 的全部人设块，也不返回世界书。
 - 所以：**能确认的部分照实说，读不到的部分明说读不到**。
   「我这边看不到这张卡的具体字段，你把后面几个问题答一下，我照着补」——
   这句话比假装读过、然后编出一堆细节要好一万倍。
@@ -76,14 +76,14 @@
 所以：
 
 1. 卡名只认指令（或用户亲口确认）的原文，**不许**按称呼、职业、昵称自己「优化」；
-2. 卡名与称呼是两件事：「林晚」是卡名，「晚晚」是 `voice.callsUser` / 用户对她的叫法，
+2. 卡名与称呼是两件事：「林晚」是卡名，「晚晚」是 `profile.relationship` 里的称呼 / 用户对她的叫法，
    不要因为用户叫她「晚晚」就把卡名改了；
 3. 用户中途说「改个名吧」→ 先在角色簿里改（那是面板的事），**本次补全先用原名保存**，
    或者让用户回面板改名后重新 arm 一次——**不要**你自己换名字硬存。
 
-### 1.3 一句话背景不够用时
+### 1.3 一句话身份 / 身份与经历不够用时
 
-骨架卡的「一句话背景」是**你自己要往下扩写的种子**，不是最终文案。
+骨架卡的「身份与经历」是**你自己要往下扩写的种子**，不是最终文案。
 但扩写只允许在**用户给的信息范围内**做语言组织（把"合租、夜班"写成具体的相处细节），
 不允许新增设定（"他养了一只猫"这种没提过的东西不许加）。
 
@@ -98,26 +98,27 @@
 
 ### 2.2 问题模板（按需取用，不要全问）
 
-只问**缺了会明显不像人**的那几个维度：
+只问缺了会明显不像 TA 的维度（骨架卡里已有的一句话身份 / 身份与经历不要重复问）：
 
 | # | 要问什么 | 落到哪个字段 | 什么时候必须问 |
 |---|---|---|---|
-| 1 | **他说话什么节奏？有没有口头禅 / 爱用句？** | `voice.pace` / `voice.catchphrases` | 几乎总是（声线是"像不像"的灵魂） |
-| 2 | **他叫你什么？你怎么叫他？他自称什么？** | `voice.callsUser` / `relationship.userCallsChar` / `voice.selfRef` | 总是 |
-| 3 | **你们是什么关系？从哪一天开始的？**（合租室友 / 同事 / 前任 / 陌生人…） | `relationship.startPoint` | 总是（决定起点档） |
-| 4 | **有什么话绝对不能提 / 他绝不会说的词？** | `interactionPref.taboo` / `voice.forbidden` | 用户提过"雷区"念头时 |
-| 5 | **他现在在忙什么、什么情绪？** | `dynamicState.recent` / `dynamicState.mood` / `dynamicState.doing` | 想直接开聊时 |
-| 6 | **你在故事里是谁？**（我本人 / 另一个角色 / 自定义） | `userPersona.who` / `userPersona.relation` | 关系字段填完还空着时 |
+| 1 | **TA 长什么样？**（发型发色 / 眼睛 / 身高体型 / 常穿什么 / 显眼标记） | `profile.appearance` | 用户想直接聊、又没给外貌时（v2 新增独立栏） |
+| 2 | **TA 说话什么节奏？有没有口头禅 / 爱用句？** | `profile.speech` | 几乎总是（声线是"像不像"的灵魂） |
+| 3 | **TA 叫你什么？你怎么叫 TA？TA 自称什么？** | `profile.relationship`（称呼）/ `profile.speech`（自称） | 总是 |
+| 4 | **你们是什么关系？从哪一天开始的？**（合租室友 / 同事 / 前任 / 陌生人…） | `profile.relationship` | 总是（决定起点档） |
+| 5 | **有什么话绝对不能提 / TA 绝不会说的词？** | `profile.boundaries` | 用户提过"雷区"念头时 |
+| 6 | **TA 现在在忙什么、什么情绪？** | `dynamicState.recent` / `dynamicState.mood` / `dynamicState.doing` | 想直接开聊时 |
+| 7 | **你在故事里是谁？**（我本人 / 另一个角色 / 自定义） | `userPersona.who` / `userPersona.relation` | 关系字段填完还空着时 |
 
 **一次问完的写法**（示例，别照抄措辞）：
 
 > 「几个问题一起答，能答几个答几个：
-> ① 他说话快还是慢？有没有常挂嘴边的话？
-> ② 他叫你什么、你怎么叫他、他自称什么？
-> ③ 你们是什么关系、认识多久了？
-> ④ 有没有绝对不能提的事？
-> ⑤ 你现在想从什么场景开始（比如他刚下班）？」
-
+> ① TA 长什么样？发型、眼睛、体型、平时穿什么，随便说两三样；
+> ② TA 说话快还是慢？有没有常挂嘴边的话？
+> ③ TA 叫你什么、你怎么叫 TA、TA 自称什么？
+> ④ 你们是什么关系、认识多久了？
+> ⑤ 有没有绝对不能提的事？
+> ⑥ 你现在想从什么场景开始（比如 TA 刚下班）？」
 ### 2.3 用户可以答"随便 / 你看着办"吗
 
 可以，但**这不是给你的编造许可**：
@@ -144,74 +145,64 @@
 
 ### 3.1 结构是权威，原生位是投影
 
-插件存的是**酒馆卡 CCv3**（`spec: chara_card_v3`）。两类字段分工不同：
+插件存的是**酒馆卡 CCv3**（`spec: chara_card_v3`），作者层是 `extensions.aiwu.profile`（**schema 2**）。
+三层分工：
 
 | 放哪 | 放什么 | 谁来写 |
 |---|---|---|
-| `data.extensions.aiwu.*` | 常规人设：基本信息、声线、性格、关系、世界底色、动态状态、记忆锚点、互动偏好、用户身份 | **你写**（照 §3.2 的键名） |
-| `data.first_mes` + `data.alternate_greetings` | 开场白 + 2–3 条备选 | **你写**（原生位，插件不会替你编） |
-| `data.description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions` | 由 `aiwu` 结构**确定性生成** | **留空**，别自己写 |
+| `data.extensions.aiwu.profile.*` | 常规人设 8 个粗颗粒散文块：一句话身份 / **外貌** / 性格 / 身份与经历 / 世界与处境 / 说话与举止 / 禁区与雷区 / 关系与称呼 | **你写**（照 §3.2） |
+| `data.extensions.aiwu.*` 机器字段 | `memoryAnchors` / `dynamicState` / `userPersona` / `evidence` / `conflicts` | 你写（按需） |
+| `data.first_mes` + `data.alternate_greetings` + `data.mes_example` | 开场白 + 2–3 条备选 + 2–3 组示例对话 | **你写**（原生位） |
+| `data.description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions` | 由 `profile` **确定性投影** | **留空**，别自己写 |
 | `data.character_book.entries[]` | 被问到时才需要的大块设定 | 可选，没有就整块省略 |
 
-> 记法：**结构（`aiwu`）是权威，原生位是投影**。你一写原生位，就容易和结构打架。
+> 记法：**`profile` 是作者真相，原生位是投影**。你一写原生位，就容易和结构打架。
+> 旧 schema 1 的 `basic.* / voice.* / personality.* / world.* / interactionPref.*` **不再让你写**；插件读旧卡时自动迁移。
 
 ### 3.2 键名对照表（照抄，禁止自创）
 
-这张表与 `distill/flow.md` 附录 A 完全一致（改一处要同步另一处）。**表里没有的键不要发明。**
+这张表与 `distill/flow.md` 附录 A 一致（改一处要同步另一处）。**表里没有的键不要发明。**
 
 | # | 内容 | `aiwu` 键 | 类型 |
 |---|---|---|---|
-| 1 | 年龄 | `basic.age` | string |
-| 2 | 身份 | `basic.identity` | string |
-| 3 | 一句话背景 | `basic.background` | string |
-| 4 | 对话节奏 | `voice.pace` | string |
-| 5 | 爱用句式 | `voice.catchphrases` | string[] |
-| 6 | 自称 | `voice.selfRef` | string |
-| 7 | 对用户的称呼 | `voice.callsUser` | string |
-| 8 | 情绪口头禅 | `voice.emotes` | string[] |
-| 9 | 禁忌词 | `voice.forbidden` | string |
-| 10 | 非语言小动作 | `voice.gestures` | string[] |
-| 11 | 性格关键词 | `personality.keywords` | string[] |
-| 12 | 内在矛盾 | `personality.contradiction` | string |
-| 13 | 对待亲近之人 | `personality.towardClose` | string |
-| 14 | 关系起点 | `relationship.startPoint` | string |
-| 15 | 角色怎么称呼用户 | `relationship.charCallsUser` | string |
-| 16 | 用户怎么称呼角色 | `relationship.userCallsChar` | string |
-| 17 | 来处 | `world.origin` | string |
-| 18 | 落差 | `world.gap` | string |
-| 19 | 如今的日子 | `world.nowadays` | string |
-| 20 | 你与他的旧 | `world.sharedPast` | string |
-| 21 | 记忆锚点 | `memoryAnchors` | string[] |
-| 22 | 当前情绪 | `dynamicState.mood` | string |
-| 23 | 近况 | `dynamicState.recent` | string |
-| 24 | 此刻在做什么 | `dynamicState.doing` | string |
-| 25 | 回复长度倾向 | `interactionPref.length` | string |
-| 26 | 表情使用 | `interactionPref.emoji` | string |
-| 27 | 话题舒适区 | `interactionPref.comfortZone` | string |
-| 28 | 雷区 | `interactionPref.taboo` | string |
-| 29 | 你是谁（用户自设） | `userPersona.who` | string |
-| 30 | 与 TA 的关系 | `userPersona.relation` | string |
-| 31 | 共同经历 | `userPersona.sharedHistory` | string |
-| 32 | 称呼替换名 | `userPersona.displayName` | string（可空） |
-| 33 | 开场白 | `data.first_mes` | string（**原生位**，手写） |
-| 34 | 备选开场 | `data.alternate_greetings` | string[]（**原生位**，2–3 条） |
+| 1 | 一句话身份 | `profile.brief` | string |
+| 2 | **外貌** | `profile.appearance` | string（独立大栏） |
+| 3 | 性格 | `profile.personality` | string |
+| 4 | 身份与经历 | `profile.background` | string |
+| 5 | 世界与处境 | `profile.scenario` | string |
+| 6 | 说话与举止 | `profile.speech` | string |
+| 7 | 禁区与雷区 | `profile.boundaries` | string |
+| 8 | 关系与称呼 | `profile.relationship` | string |
+| 9 | 记忆锚点 | `memoryAnchors` | string[] |
+| 10 | 当前情绪 | `dynamicState.mood` | string |
+| 11 | 近况 | `dynamicState.recent` | string |
+| 12 | 此刻在做什么 | `dynamicState.doing` | string |
+| 13 | 你是谁（用户自设） | `userPersona.who` | string |
+| 14 | 与 TA 的关系 | `userPersona.relation` | string |
+| 15 | 共同经历 | `userPersona.sharedHistory` | string |
+| 16 | 称呼替换名（不在编辑器，但可填） | `userPersona.displayName` | string（可空） |
+| 17 | 开场白 | `data.first_mes` | string（**原生位**） |
+| 18 | 备选开场 | `data.alternate_greetings` | string[]（**原生位**，2–3 条） |
+| 19 | 示例对话 | `data.mes_example` | string（**原生位**，2–3 组） |
 
 约定：
 
-- 数组字段就给**数组**（`["我跟你说", "真的假的"]`），不要写成一句用顿号连起来的字符串；
-- 拿不到的键**整键省略**，不要写空串、不要写 `null`；
-- `schema` 恒为 `1`；`displayName` 留空表示渲染成「你」；
+- `profile` 的 8 个块是**自由文本，一块写清一类事**；不要每项再拆小字段；
+- 数组只用于 `memoryAnchors` 与 `alternate_greetings`；其它字段给字符串；
+- 拿不到的块**整键省略**，不要写空串、不要写 `null`；
+- `schema` 恒为 `2`；`displayName` 留空表示渲染成「你」；
 - `name` 只在两处出现：工具参数 `name` 与 `data.name`，**必须一致**。
 
 ### 3.3 补全的优先级（时间有限就按这个顺序）
 
 1. **`first_mes`**：没有开场白，用户点开就是空白，这是废卡第一原因；
-2. **`voice.*`**：pace / catchphrases / selfRef / callsUser —— 决定"像不像这个人"；
-3. **`relationship.startPoint`**：决定关系起点档，填错会让角色一开口就过分亲密或过分生分；
-4. **`personality.keywords`**：三个词以内，别写成性格分析；
-5. **`memoryAnchors`**：2–4 条**具体**细节（"他左手腕有块旧疤"），不是形容词；
-6. 其余（world / dynamicState / interactionPref / userPersona）有多少填多少。
-
+2. **`profile.speech` / `profile.boundaries`**：节奏、爱用句式、自称、口头禅、小动作、长度与表情、禁忌——决定"像不像这个人"；
+3. **`profile.appearance`**：独立外貌栏，只写用户说过或骨架卡里有据的特征；没提到就标 `[待补]`；
+4. **`profile.relationship`**：关系起点 + 双方称呼——决定关系起点档，填错会让角色一开口就过分亲密或过分生分；
+5. **`profile.personality`**：一篇性格（可以保留关键词，但不要写成分析式小作文）；
+6. **`mes_example`**：2–3 组按 TA 口气说话的示例，**不是示例情节**；
+7. **`memoryAnchors`**：2–4 条**具体**细节（"她左手腕有块旧疤"），不是形容词；
+8. 其余（`profile.background` / `profile.scenario` / `dynamicState` / `userPersona`）有多少填多少。
 ### 3.4 世界书要不要写
 
 骨架卡阶段**默认不写**。只有当用户明确说了"我们那个世界有个……"、
@@ -230,17 +221,22 @@ awu_card_save({
     "name": "林晚",
     "first_mes": "（她把口罩往下拉了拉，靠在护士站台边看你）……又加班？",
     "alternate_greetings": ["（抬手看了眼表）这个点还来？", "（把保温杯推过来）先喝口水。"],
+    "mes_example": "<START>\n{{user}}: 今天怎么这么晚？\n{{char}}: （把钥匙晃了一下）……路上排队。\n<START>\n{{user}}: 你是不是又没吃饭？\n{{char}}: （别开脸）……吃过了。",
     "extensions": {
       "aiwu": {
-        "schema": 1,
-        "basic": { "identity": "夜班护士", "background": "和你在同一栋楼合租，倒班作息" },
-        "voice": { "pace": "慢，句子短，常停顿", "catchphrases": ["……你说呢"], "selfRef": "我",
-                   "callsUser": "你", "emotes": ["（叹气）"], "forbidden": "撒娇式语气", "gestures": ["捏眉心"] },
-        "personality": { "keywords": ["克制", "心软", "怕麻烦别人"], "contradiction": "嘴上嫌麻烦，实际什么都替你想到" },
-        "relationship": { "startPoint": "同栋合租的邻居，认识半年", "charCallsUser": "你", "userCallsChar": "林晚" },
+        "schema": 2,
+        "profile": {
+          "brief": "夜班护士 · 同栋合租的邻居",
+          "appearance": "（用户说过的体型身高 / 发型发色 / 瞳色 / 常穿什么 / 显眼标记；没说过就留空标 [待补]）",
+          "personality": "克制、心软、怕麻烦别人；嘴上嫌麻烦，实际什么都替你想到",
+          "background": "夜班护士，和你同栋楼合租，倒班作息；认识半年",
+          "scenario": "日常都市合租生活，此刻她刚下夜班",
+          "speech": "对话节奏：慢，句子短，常停顿\n爱用句式：……你说呢\n自称：我\n情绪口头禅：（叹气）\n非语言小动作：捏眉心\n回复长度倾向：短，两句以内",
+          "boundaries": "禁忌词：撒娇式语气\n雷区：别问她的家人",
+          "relationship": "关系起点：同栋合租的邻居，认识半年\n角色怎么称呼用户：你\n用户怎么称呼角色：林晚"
+        },
         "memoryAnchors": ["她左手腕有块旧疤", "她只在凌晨两点喝速溶咖啡"],
-        "dynamicState": { "recent": "连续上了三个夜班", "mood": "累但撑着" },
-        "interactionPref": { "length": "短，两句以内", "taboo": "别提她的家人" }
+        "dynamicState": { "recent": "连续上了三个夜班", "mood": "累但撑着" }
       }
     },
     "source": ["custom"]
@@ -250,7 +246,6 @@ awu_card_save({
 ```
 
 **注意最后那个 `overwrite: true`**：这次是覆盖同名骨架卡，不是新建。不带它会被工具拒成 `name-conflict`。
-
 ### 3.6 开场白怎么写（`first_mes` / `alternate_greetings`）
 
 `first_mes` 是用户真正会看到的第一句话，写砸了前面的字段全白搭。三条硬要求：
@@ -339,7 +334,7 @@ awu_card_save({
 
 ### 5.3 摘要里不许出现的
 
-- JSON、字段名堆砌（`voice.pace` 这种词用户不需要看）；
+- JSON、字段名堆砌（`profile.speech` 这种词用户不需要看）；
 - 大段角色台词（那是开聊之后的事）；
 - 「已为你生成完整人设」这类邀功话术。
 
@@ -389,12 +384,13 @@ awu_card_save({ "name": "林晚", "data": { …见 §3.5… }, "overwrite": true
 ## 7. 交卡前自检（逐条过）
 
 - [ ] `first_mes` 能直接当第一条消息发出去，且一听就是这个人的语气；
-- [ ] `voice` 的 `pace` / `catchphrases` / `selfRef` / `callsUser` 至少填了三个；
-- [ ] `relationship.startPoint` 有值（决定起点档），称呼类字段与它不矛盾；
+- [ ] `profile.speech`（节奏 / 爱用句式 / 自称等）有内容；`profile.relationship` 有称呼；没写错用户明确说过的禁区；
+- [ ] `profile.appearance` 独立成栏（有用户给的特征就写；没有就标 `[待补]`，不编）；
+- [ ] `profile.relationship` 有值（决定起点档），称呼与它不矛盾；
 - [ ] `memoryAnchors` 是具体细节，不是"很温柔""有点傲"这种形容词；
 - [ ] 所有键名都在 §3.2 的表里，**没有一个自创键**；
 - [ ] 数组字段真的是数组；拿不到的键是**省略**或标了 `[待补]`，不是空串；
-- [ ] 没有写 `description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions`；
+- [ ] 没有写 `description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions`；`first_mes` / `alternate_greetings` / `mes_example` 已写；
 - [ ] **`name` 与 `data.name` 都是指令/用户确认的原文卡名**，没有被你"优化"过；
 - [ ] `[待补]` / `[AI推断]` 在汇报里逐条列出，没有含糊带过；
 - [ ] 只调了 `awu_card_save`，没动别的 `awu_*` 工具；
@@ -406,8 +402,8 @@ awu_card_save({ "name": "林晚", "data": { …见 §3.5… }, "overwrite": true
 
 | 症状 | 真实原因 | 怎么办 |
 |---|---|---|
-| 存完发现角色开口就跑偏 | `voice` 太空（只填了 pace） | 补 `catchphrases` / `selfRef` / `callsUser` / `forbidden`，再存一次 |
-| 一开口就过分亲密 | `relationship.startPoint` 写成了"恋人"但实际只是室友 | 改 `startPoint`，起点档会跟着变 |
+| 存完发现角色开口就跑偏 | `profile.speech` 太空（只填了节奏） | 补爱用句式 / 自称 / 小动作 / 禁区，再存一次 |
+| 一开口就过分亲密 | `profile.relationship` 里的关系起点写成了"恋人"但实际只是室友 | 改关系起点，起点档会跟着变 |
 | 用户说"不像他" | 关键词写成了性格分析（"他其实内心很矛盾"） | 换成可观察的词（"嘴硬心软""说话留半句"） |
 | 工具返回 `name-conflict` | 没带 `overwrite: true`（同名的就是这张骨架卡） | 核对名字与指令一致后带上 `overwrite: true` 再调一次，**不要改名** |
 | 目录里多出一张几乎一样的卡 | 保存时名字被改过（推断出了新名字） | 那是新建的空壳卡：删掉它，用**原名 + `overwrite: true`** 重存一次 |

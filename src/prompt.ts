@@ -50,7 +50,6 @@ import {
   renderL1,
   renderL1Static,
   selectLoreEntries,
-  toLegacyView,
   relationBaseline,
 } from './tavern.js'
 
@@ -335,16 +334,12 @@ export function renderSessionSummary(session: SessionState | undefined): string 
 }
 
 /**
- * 「关系」起点档：把卡里的关系定位文本拼起来交给 `relationBaseline` 判定。
+ * 「关系」起点档：读 schema 2 的 `aiwu.profile.relationship`（关系起点 + 双方称呼整块）交给 `relationBaseline`。
  * 与 `renderRelationTag` / `L1Cache.baseline` 共用一份口径，避免两处算法漂移。
  */
 export function baselineOfCard(card: CharacterCardV3 | Record<string, unknown>): RelationBand {
-  const view = toLegacyView(card)
-  const rel = view['relationship']
-  const text = typeof rel === 'object' && rel !== null && !Array.isArray(rel)
-    ? Object.values(rel as Record<string, unknown>).map(v => (Array.isArray(v) ? v.join('；') : String(v ?? ''))).join('；')
-    : ''
-  return relationBaseline(text)
+  const aiwu = awiuOf(card as CharacterCardV3)
+  return relationBaseline(aiwu?.profile?.relationship ?? '')
 }
 
 /**

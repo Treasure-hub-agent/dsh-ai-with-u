@@ -1,209 +1,167 @@
 /**
- * AI WITH U · 角色卡编辑器 schema
+ * AI WITH U · 角色卡编辑器 schema（schema 2 · 粗颗粒）
  *
- * 角色卡是「七字段 + 附字段」的中文键名自由 JSON。这里把「怎么呈现、用什么控件」
- * 集中成一份声明式 schema，组件只负责按 schema 渲染——加字段/换控件都只改这一个文件。
+ * 角色卡是「9 组 18 字段」的中文键编辑视图：8 个 profile 散文块 + 3 个开场/示例 +
+ * 7 个保留语义的小字段（记忆锚点 / 动态状态 / 用户身份）。这里把「怎么呈现、用什么控件」
+ * 集中成一份声明式 schema，组件只负责按 schema 渲染。
  *
- * 三条设计约束：
- *  1. **中文键名原样保留**：键名是后端与提示词共同依赖的契约，不做任何翻译映射；
- *  2. **容忍缺字段**：不是每张卡都齐全（老卡可能没有 `world` / `user_persona`），
- *     缺失时按 schema 给出空控件，用户填了才写回，没填就不产生多余空键；
- *  3. **未知键不丢**：卡里可能有 schema 没声明的字段，保存时原样带回（见 `mergeCard`），
- *     否则一次编辑就会把别人的自定义字段洗掉。
+ * 约束：
+ *  1. 中文键名原样保留（与 `src/tavern.ts` 的 `PROFILE_VIEW_TO_ENG` / `CARD_VIEW_FIELD_SPEC` 对齐）；
+ *  2. 容忍缺字段：缺失时按 schema 给出空控件，用户填了才写回，没填不产生多余空键；
+ *  3. 未知键不丢：保存时原样带回（见 `mergeCard`）；
+ *  4. 外貌是独立大栏位；不放十几个微字段。
  */
 import type { Card } from './api'
 
 /** 单个字段的控件类型。 */
-export type FieldKind =
-  | 'text'      // 单行 input
-  | 'long'      // 多行 textarea
-  | 'list'      // 字符串数组，逐条增删改
+export type FieldKind = 'text' | 'long' | 'list'
 
-/** 一个可编辑字段。 */
 export interface FieldSpec {
   /** 中文键名（在所属分组对象里的键） */
   key: string
-  /** 控件类型 */
   kind: FieldKind
-  /** 占位提示 */
   placeholder?: string
-  /** 给列表项用的占位提示 */
   itemPlaceholder?: string
 }
 
-/** 一个可折叠分组。 */
 export interface GroupSpec {
-  /** 分组 id（仅 UI 用） */
   id: string
-  /** 分组标题 */
   title: string
-  /** 分组副标题（说明这块管什么） */
   hint?: string
-  /**
-   * 分组在卡片里的存放方式：
-   *  - `object`：卡片上的一个子对象（如 basic / voice），字段是它的键；
-   *  - `top`：直接挂在卡片根上的字段（如 opening / openings）。
-   */
+  /** `object`: 卡片上的一个子对象（如 profile / dynamic_state）；`top`: 直接挂在卡片根上。 */
   target: 'object' | 'top'
-  /** target='object' 时，卡片根上的键名 */
   root?: string
-  /** 字段列表 */
   fields: FieldSpec[]
   /** 是否默认展开 */
   open?: boolean
-  /** 是否为「灵魂字段」，UI 上要突出 */
+  /** 是否为核心字段，UI 上突出显示 */
   soul?: boolean
-  /** 是否选填（缺省时不显示「必填」暗示） */
   optional?: boolean
 }
 
-/**
- * 全部分组。顺序即 UI 顺序。
- *
- * 声线（voice）放在第二位并标 `soul`：原 skill 把它当作角色的「灵魂字段」——
- * 决定这个角色听起来像不像他，比剧情背景更影响观感。
- */
+/** 全部分组。顺序即 UI 顺序。 */
 export const GROUPS: GroupSpec[] = [
   {
-    id: 'basic',
+    id: 'brief',
     title: '基本信息',
-    hint: '名字之外的第一印象',
+    hint: '用于列表与检索的身份摘要。',
     target: 'object',
-    root: 'basic',
+    root: 'profile',
     open: true,
     fields: [
-      { key: '姓名', kind: 'text', placeholder: '角色姓名' },
-      { key: '年龄', kind: 'text', placeholder: '如 26' },
-      { key: '身份', kind: 'text', placeholder: '如：两个月前搬进你合租房的室友' },
-      { key: '一句话背景', kind: 'long', placeholder: '一两句话说清他是谁、和你什么关系' },
+      { key: '一句话身份', kind: 'text', placeholder: '例如：Ave Mujica 键盘手，羽丘女子学园高一学生' },
     ],
   },
   {
-    id: 'voice',
-    title: '声线基因',
-    hint: '灵魂字段：决定他「听起来」像不像他',
+    id: 'appearance',
+    title: '外貌',
+    hint: '长期稳定的外貌特征。临时换装、负伤或姿势写入「动态状态」。',
     target: 'object',
-    root: 'voice',
+    root: 'profile',
+    open: true,
+    fields: [
+      {
+        key: '外貌',
+        kind: 'long',
+        placeholder: '体型与身高、发型与发色、瞳色、五官、显著标记、常服及整体气质。仅填写有依据的内容。',
+      },
+    ],
+  },
+  {
+    id: 'persona',
+    title: '性格与经历',
+    hint: '性格、经历与所处世界。',
+    target: 'object',
+    root: 'profile',
+    open: true,
+    fields: [
+      { key: '性格', kind: 'long', placeholder: '性格特征、内在动机及行为反差。' },
+      { key: '身份与经历', kind: 'long', placeholder: '年龄、身份、来历、关键经历、当前状况及与用户的共同往事。' },
+      { key: '世界与处境', kind: 'long', placeholder: '世界观、当前场景与环境氛围。' },
+    ],
+  },
+  {
+    id: 'speech',
+    title: '说话与举止',
+    hint: '语言风格与行为习惯。称谓在「关系与称呼」中填写。',
+    target: 'object',
+    root: 'profile',
     open: true,
     soul: true,
     fields: [
-      { key: '对话节奏', kind: 'long', placeholder: '如：快，一次连发 3-4 条；常一句拆成两三条发' },
-      { key: '爱用句式', kind: 'list', itemPlaceholder: '一句他常说的话，如「我跟你说」' },
-      { key: '自称', kind: 'text', placeholder: '如：我 / 老子 / 本大爷' },
-      { key: '对用户的称呼', kind: 'text', placeholder: '如：你的名字；逗你时叫「室友大人」' },
-      { key: '情绪口头禅', kind: 'list', itemPlaceholder: '如：兴奋「好耶！」' },
-      { key: '禁忌词', kind: 'long', placeholder: '他绝不会说的词或句式' },
-      { key: '非语言小动作', kind: 'list', itemPlaceholder: '如：（把两袋菜往你怀里一塞）' },
-    ],
-  },
-  {
-    id: 'personality',
-    title: '性格核心',
-    hint: '外在表现之下的那个矛盾',
-    target: 'object',
-    root: 'personality',
-    fields: [
-      { key: '关键词', kind: 'list', itemPlaceholder: '如：外向 / 话痨 / 自来熟' },
-      { key: '内在矛盾', kind: 'long', placeholder: '他表面上什么样，实际上在躲什么' },
-      { key: '对待亲近之人', kind: 'long', placeholder: '对最亲近的人会有的反差' },
+      {
+        key: '说话与举止',
+        kind: 'long',
+        placeholder: '语速与句式、常用表达、自称、口头禅、习惯动作、回复长度与表情使用。',
+      },
+      { key: '禁区与雷区', kind: 'long', placeholder: '禁止使用的措辞与不可涉及的话题。' },
     ],
   },
   {
     id: 'relationship',
-    title: '关系定位',
-    hint: '从哪开始，怎么互相称呼',
+    title: '关系与称呼',
+    hint: '关系起点与双方称谓。关系起点档由本段内容判定。',
     target: 'object',
-    root: 'relationship',
+    root: 'profile',
     fields: [
-      { key: '关系起点', kind: 'text', placeholder: '如：合租室友，他搬进来两个月' },
-      { key: '角色怎么称呼用户', kind: 'text', placeholder: '他叫你什么' },
-      { key: '用户怎么称呼角色', kind: 'text', placeholder: '你叫他什么' },
+      { key: '关系与称呼', kind: 'long', placeholder: '例如：合租室友，搬入两个月。角色称用户为「你」，用户称角色为「林晚」。' },
     ],
   },
   {
-    id: 'world',
-    title: '故事背景',
-    hint: '来处、落差、如今的日子',
-    target: 'object',
-    root: 'world',
+    id: 'opening',
+    title: '开场与示例',
+    hint: '开场白、备选开场与示例对话。',
+    target: 'top',
+    open: true,
     fields: [
-      { key: '来处', kind: 'long', placeholder: '他从哪来' },
-      { key: '落差', kind: 'long', placeholder: '过去的他和现在的他之间的差' },
-      { key: '如今的日子', kind: 'long', placeholder: '现在每天在过什么日子' },
-      { key: '你与他的旧', kind: 'long', placeholder: '你们之间过去发生过什么' },
+      { key: 'opening', kind: 'long', placeholder: '角色的首次发言，可包含动作描写。' },
+      { key: 'openings', kind: 'list', itemPlaceholder: '备选开场白。' },
+      { key: 'mes_example', kind: 'long', placeholder: '示例对话，用于示范语气与格式。可用 <START> 分段，并用 {{user}}、{{char}} 标记双方。' },
     ],
   },
   {
     id: 'memory_anchor',
     title: '记忆锚点',
-    hint: '模型必须记住的具体细节',
+    hint: '需要持续保持的具体细节（可选）。',
     target: 'object',
     root: 'memory_anchor',
-    fields: [
-      { key: '要点', kind: 'list', itemPlaceholder: '一条具体、可复用的细节' },
-    ],
+    fields: [{ key: '要点', kind: 'list', itemPlaceholder: '具体、可复用的角色细节。' }],
   },
   {
     id: 'dynamic_state',
     title: '动态状态',
-    hint: '每次对话开始时的心情与近况',
+    hint: '对话开始时的情绪、近况与当前动作（可选）。',
     target: 'object',
     root: 'dynamic_state',
     fields: [
-      { key: '当前情绪', kind: 'text', placeholder: '如：有点累但见到你就精神了' },
-      { key: '近况', kind: 'long', placeholder: '最近在忙什么、发生了什么' },
-      { key: '此刻在做什么', kind: 'text', placeholder: '如：在厨房煮面' },
-    ],
-  },
-  {
-    id: 'interaction_pref',
-    title: '互动偏好',
-    hint: '回复的手感与边界',
-    target: 'object',
-    root: 'interaction_pref',
-    fields: [
-      { key: '回复长度倾向', kind: 'text', placeholder: '如：短，两三句就停' },
-      { key: '表情使用', kind: 'text', placeholder: '如：很少用，最多一个' },
-      { key: '话题舒适区', kind: 'text', placeholder: '聊什么他最自在' },
-      { key: '雷区', kind: 'long', placeholder: '绝对不能碰的话题' },
+      { key: '当前情绪', kind: 'text', placeholder: '如：疲惫但保持镇定。' },
+      { key: '近况', kind: 'long', placeholder: '近期主要事项与变化。' },
+      { key: '此刻在做什么', kind: 'text', placeholder: '如：在厨房准备晚餐。' },
     ],
   },
   {
     id: 'user_persona',
-    title: '你的身份',
-    hint: '选填：TA 眼中的你',
+    title: '用户身份',
+    hint: '用户在该角色设定中的身份（可选）。',
     target: 'object',
     root: 'user_persona',
     optional: true,
     fields: [
-      { key: '你是谁', kind: 'text', placeholder: '在这个故事里你是谁' },
-      { key: '与 TA 的关系', kind: 'text', placeholder: '你们是什么关系' },
-      { key: '共同经历', kind: 'long', placeholder: '你们一起经历过什么' },
-    ],
-  },
-  {
-    id: 'opening',
-    title: '开场白',
-    hint: '第一次开口的那句话',
-    target: 'top',
-    fields: [
-      { key: 'opening', kind: 'long', placeholder: '角色的第一句台词（可含动作描写）' },
-      { key: 'openings', kind: 'list', itemPlaceholder: '备选开场，换一句开场时轮流用' },
+      { key: '你是谁', kind: 'text', placeholder: '用户在此设定中的身份。' },
+      { key: '与 TA 的关系', kind: 'text', placeholder: '用户与角色的关系。' },
+      { key: '共同经历', kind: 'long', placeholder: '用户与角色共同经历过的事件。' },
     ],
   },
 ]
-
 /** 编辑器里的一份草稿：分组 id → 该组的字段值。 */
 export type Draft = Record<string, Record<string, string | string[]>>
 
-/** 从任意值安全取成「字符串列表」。 */
 function asList(value: unknown): string[] {
   if (Array.isArray(value)) return value.map(v => (typeof v === 'string' ? v : String(v)))
   if (typeof value === 'string' && value.trim() !== '') return [value]
   return []
 }
 
-/** 从任意值安全取成字符串。 */
 function asText(value: unknown): string {
   if (typeof value === 'string') return value
   if (Array.isArray(value)) return value.map(v => String(v)).join('、')
@@ -237,12 +195,8 @@ export function isEmptyValue(value: string | string[]): boolean {
 /**
  * 把草稿合并回完整卡片。
  *
- * 关键点（否则会毁数据）：
- *  - 以**原卡为底**做浅合并，schema 之外的字段（自定义键）原样保留；
- *  - 字段清空时写**显式空值**（`''` / `[]`），而不是把键删掉——后端靠「键在 + 值为空」
- *    区分「用户清空了」和「这次没提交这个字段」，删键会让服务端以为用户没动过；
- *    真正落盘时后端会把空值键清掉，卡片不会被子空串污染；
- *  - `name` 与 `source` 不参与编辑，直接沿用原值。
+ * 以原卡为底；字段清空写显式空值，由服务端统一清洗并删除；未知键原样保留。
+ * name 与 source 不参与编辑（改名要动目录，不在本轮）。
  */
 export function mergeCard(card: Card | undefined, draft: Draft): Card {
   const base: Card = { ...(card ?? {}) }
@@ -271,8 +225,6 @@ export function mergeCard(card: Card | undefined, draft: Draft): Card {
       const value = values[field.key]
       if (value === undefined) continue
       const previous = next[field.key]
-      // 原值不是字符串/字符串数组时（数字、对象、混合数组），只要用户没改动就原样保留，
-      // 否则「打开编辑器什么都不改直接保存」也会把原值改写成字符串。
       if (Array.isArray(previous) && !previous.every(item => typeof item === 'string')) {
         if (Array.isArray(value) && previous.length === value.length && previous.every((item, i) => String(item) === value[i])) continue
       } else if (previous !== undefined && typeof previous !== 'string' && !Array.isArray(previous)) {
@@ -280,22 +232,18 @@ export function mergeCard(card: Card | undefined, draft: Draft): Card {
         if ((Array.isArray(value) ? value.join('、') : value) === original) continue
       }
       if (isEmptyValue(value)) {
-        // 用户清空了：写显式空值，让服务端能看出「这个字段被清空」而不是「没提交」
         next[field.key] = Array.isArray(value) ? [] : ''
       } else if (Array.isArray(value)) {
         const items = value.filter(v => String(v).trim() !== '')
-        if (items.length === 0) next[field.key] = []
-        else next[field.key] = items
+        next[field.key] = items.length === 0 ? [] : items
       } else {
         next[field.key] = value
       }
     }
 
-    // 整组清空也保留分组对象（值为空），由服务端统一清洗；删组会让服务端当成没动过
     base[rootKey] = next
   }
 
-  // 身份字段不可编辑，强制沿用原值；缺了就补上，避免写盘丢字段
   if (card?.name !== undefined) base['name'] = card.name
   if (card?.['source'] !== undefined) base['source'] = card['source']
 
@@ -309,7 +257,7 @@ export function isDirty(card: Card | undefined, draft: Draft): boolean {
   return before !== after
 }
 
-/** 统计某张卡里有多少个字段「有内容」，用于详情页展示完整度。 */
+/** 统计某张卡里有多少个字段「有内容」，用于详情页展示完整度（新 schema：18 项）。 */
 export function filledCount(card: Card | undefined): { filled: number; total: number } {
   let filled = 0
   let total = 0
@@ -327,21 +275,11 @@ export function filledCount(card: Card | undefined): { filled: number; total: nu
   return { filled, total }
 }
 
-// ---------------------------------------------------------------- 细化元数据（v2 · 只加不改）
+// ---------------------------------------------------------------- 字段元数据（编辑器 / 完整体检共用）
 
-/**
- * 字段的「级别」——只用于 UI 上的徽记与排序提示，**不参与完整度打分**。
- *
- * 为什么不参与：CCv3 的必填性由**投影结果**决定（`description` / `first_mes` 非空才算能用），
- * 34 个结构字段里没有"必填"概念——`voice.自称` 空着卡照样跑。
- * 所以完整度仍由 `filledCount` 报"资料填了几项"，"能不能导出"由 `exportIssues` 体检（见下）。
- */
 export type FieldLevel = 'required' | 'recommended' | 'optional'
-
-/** 这条字段最终怎么进上下文（决定预算条如何归类）。 */
 export type FieldBudget = 'l1' | 'turn0' | 'never'
 
-/** 会投影到哪一段 CCv3 原生字段；`null` = 不投影（只进 L1 或只做结构化保留）。 */
 export type ProjectionPath =
   | 'description'
   | 'personality'
@@ -350,97 +288,64 @@ export type ProjectionPath =
   | 'post_history_instructions'
   | 'first_mes'
   | 'alternate_greetings'
+  | 'mes_example'
   | null
 
 export interface FieldMeta {
   projectsTo: ProjectionPath
   level: FieldLevel
   budget: FieldBudget
-  /** 低于这个字数给"建议补全"提示（不算未填） */
   minChars?: number
 }
 
 /**
- * 34 个字段的元数据表（键 = `组id.字段名`，字段名与 `GROUPS` 逐字一致，含半角空格）。
- *
- * 投影关系照抄架构稿 §2.2 的映射表；`voice.禁忌词` 与 `interaction_pref.雷区` 走
- * `post_history_instructions`（"历史之后"的语义位），其余声线/互动偏好进 `system_prompt`。
+ * 18 个字段的元数据（键 = 组id.字段名，与 GROUPS 逐字一致）。
+ * 投影关系：brief/appearance/background → description；personality → personality；
+ * scenario → scenario；speech → system_prompt；boundaries → post_history_instructions；
+ * opening/openings → first_mes/alternate_greetings；mes_example → mes_example；其余只进 L1。
  */
 const FIELD_META: Record<string, FieldMeta> = {
-  'basic.姓名': { projectsTo: null, level: 'required', budget: 'l1' },
-  'basic.年龄': { projectsTo: null, level: 'optional', budget: 'l1' },
-  'basic.身份': { projectsTo: 'description', level: 'required', budget: 'l1', minChars: 8 },
-  'basic.一句话背景': { projectsTo: 'description', level: 'required', budget: 'l1', minChars: 20 },
-
-  'voice.对话节奏': { projectsTo: 'system_prompt', level: 'recommended', budget: 'l1', minChars: 10 },
-  'voice.爱用句式': { projectsTo: 'system_prompt', level: 'recommended', budget: 'l1' },
-  'voice.自称': { projectsTo: 'system_prompt', level: 'recommended', budget: 'l1' },
-  'voice.对用户的称呼': { projectsTo: 'system_prompt', level: 'recommended', budget: 'l1' },
-  'voice.情绪口头禅': { projectsTo: 'system_prompt', level: 'optional', budget: 'l1' },
-  'voice.禁忌词': { projectsTo: 'post_history_instructions', level: 'recommended', budget: 'l1' },
-  'voice.非语言小动作': { projectsTo: 'system_prompt', level: 'optional', budget: 'l1' },
-
-  'personality.关键词': { projectsTo: 'personality', level: 'recommended', budget: 'l1' },
-  'personality.内在矛盾': { projectsTo: 'personality', level: 'recommended', budget: 'l1', minChars: 10 },
-  'personality.对待亲近之人': { projectsTo: 'personality', level: 'optional', budget: 'l1' },
-
-  'relationship.关系起点': { projectsTo: null, level: 'recommended', budget: 'l1', minChars: 6 },
-  'relationship.角色怎么称呼用户': { projectsTo: null, level: 'optional', budget: 'l1' },
-  'relationship.用户怎么称呼角色': { projectsTo: null, level: 'optional', budget: 'l1' },
-
-  'world.来处': { projectsTo: 'scenario', level: 'recommended', budget: 'l1' },
-  'world.落差': { projectsTo: 'scenario', level: 'optional', budget: 'l1' },
-  'world.如今的日子': { projectsTo: 'scenario', level: 'optional', budget: 'l1' },
-  'world.你与他的旧': { projectsTo: 'scenario', level: 'optional', budget: 'l1' },
-
-  'memory_anchor.要点': { projectsTo: null, level: 'optional', budget: 'l1' },
-
-  'dynamic_state.当前情绪': { projectsTo: null, level: 'optional', budget: 'l1' },
-  'dynamic_state.近况': { projectsTo: null, level: 'optional', budget: 'l1' },
-  'dynamic_state.此刻在做什么': { projectsTo: null, level: 'optional', budget: 'l1' },
-
-  'interaction_pref.回复长度倾向': { projectsTo: 'system_prompt', level: 'recommended', budget: 'l1' },
-  'interaction_pref.表情使用': { projectsTo: 'system_prompt', level: 'optional', budget: 'l1' },
-  'interaction_pref.话题舒适区': { projectsTo: 'system_prompt', level: 'optional', budget: 'l1' },
-  'interaction_pref.雷区': { projectsTo: 'post_history_instructions', level: 'recommended', budget: 'l1' },
-
-  'user_persona.你是谁': { projectsTo: null, level: 'optional', budget: 'l1' },
-  'user_persona.与 TA 的关系': { projectsTo: null, level: 'optional', budget: 'l1' },
-  'user_persona.共同经历': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'brief.一句话身份': { projectsTo: 'description', level: 'recommended', budget: 'l1', minChars: 8 },
+  'appearance.外貌': { projectsTo: 'description', level: 'recommended', budget: 'l1', minChars: 20 },
+  'persona.性格': { projectsTo: 'personality', level: 'recommended', budget: 'l1', minChars: 10 },
+  'persona.身份与经历': { projectsTo: 'description', level: 'required', budget: 'l1', minChars: 20 },
+  'persona.世界与处境': { projectsTo: 'scenario', level: 'recommended', budget: 'l1' },
+  'speech.说话与举止': { projectsTo: 'system_prompt', level: 'required', budget: 'l1', minChars: 10 },
+  'speech.禁区与雷区': { projectsTo: 'post_history_instructions', level: 'recommended', budget: 'l1' },
+  'relationship.关系与称呼': { projectsTo: null, level: 'recommended', budget: 'l1', minChars: 6 },
 
   'opening.opening': { projectsTo: 'first_mes', level: 'required', budget: 'turn0', minChars: 20 },
   'opening.openings': { projectsTo: 'alternate_greetings', level: 'optional', budget: 'turn0' },
+  'opening.mes_example': { projectsTo: 'mes_example', level: 'recommended', budget: 'l1', minChars: 20 },
+
+  'memory_anchor.要点': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'dynamic_state.当前情绪': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'dynamic_state.近况': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'dynamic_state.此刻在做什么': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'user_persona.你是谁': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'user_persona.与 TA 的关系': { projectsTo: null, level: 'optional', budget: 'l1' },
+  'user_persona.共同经历': { projectsTo: null, level: 'optional', budget: 'l1' },
 }
 
-/** 取某个字段的元数据；表里没有就返回中庸值（未来加字段不会炸）。 */
 export function fieldMeta(groupId: string, key: string): FieldMeta {
   return FIELD_META[`${groupId}.${key}`] ?? { projectsTo: null, level: 'recommended', budget: 'l1' }
 }
 
-/**
- * 旧 10 组的 id → 中文标题。
- *
- * 给 `distill.tsx` 这类"按旧分组 id 显示"的调用方兜底：`GROUPS` 的字段没变，
- * 但一旦有人只改 id 就会静默丢标题，留一张显式映射比猜安全。
- */
+/** 旧 10 组的 id → 中文标题（给按旧 id 显示的调用方兜底；字段已换成 schema 2 的 9 组）。 */
 export const LEGACY_GROUP_TITLES: Record<string, string> = {
-  basic: '基本信息',
-  voice: '声线基因',
-  personality: '性格核心',
-  relationship: '关系定位',
-  world: '故事背景',
+  brief: '基本信息',
+  appearance: '外貌',
+  persona: '性格与经历',
+  speech: '说话与举止',
+  relationship: '关系与称呼',
+  opening: '开场与示例',
   memory_anchor: '记忆锚点',
   dynamic_state: '动态状态',
-  interaction_pref: '互动偏好',
-  user_persona: '你的身份',
-  opening: '开场白',
+  user_persona: '用户身份',
 }
 
-/** 与架构稿 §5.1 对齐的长度阈值（客户端只提示，不阻断）。 */
-export const LENGTH_LIMITS = {
-  /** `description` 投影后 */
-  descriptionChars: 1200,
-} as const
+/** 与宿主 LENGTH_LIMITS.description 对齐（外貌并入 description 后 1200 → 1600）。 */
+export const LENGTH_LIMITS = { descriptionChars: 1600 } as const
 
 export type ExportIssueLevel = 'bad' | 'warn' | 'info'
 
@@ -452,10 +357,8 @@ export interface ExportIssue {
     | 'legacy-extra'
     | 'unmapped-native'
   level: ExportIssueLevel
-  /** 相关字段（用于"跳到该字段"），可选 */
   groupId?: string
   key?: string
-  /** 已格式化的补充数字（字数等） */
   detail?: string
 }
 
@@ -470,18 +373,11 @@ function asObject(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
 
-/** 按码点数字数（emoji 不算两字）。 */
 function chars(text: string): number {
   return [...text].length
 }
 
-/**
- * 导出体检：判断"这张卡导出到酒馆能不能用"。
- *
- * - 有完整 CCv3 对象时，直接看投影结果（`data.description` 等）；
- * - 只有旧视图时，按结构字段推断（`基础.身份` + `基础.一句话背景` 是否都空）。
- * - **不阻断保存**：返回给 UI 做 pill 与提示即可。
- */
+/** 导出体检：这张卡导出到酒馆能不能用（只提示不阻断）。 */
 export function exportIssues(card: Card | undefined, ccv3?: Card): ExportIssue[] {
   const issues: ExportIssue[] = []
   const data = asObject(ccv3?.['data'])
@@ -490,33 +386,25 @@ export function exportIssues(card: Card | undefined, ccv3?: Card): ExportIssue[]
   const legacy = asObject(aiwu['legacy'])
   const imported = asObject(aiwu['imported'])
 
-  const basic = asObject(card?.['basic'])
+  const profile = asObject(card?.['profile'])
   const openingBucket = card ?? {}
 
-  // description：优先看投影，其次看结构
   const projectedDescription = typeof data['description'] === 'string' ? data['description'].trim() : ''
-  const structureDescription = `${textAt(basic, '身份')}${textAt(basic, '一句话背景')}`
+  const structureDescription = [
+    textAt(profile, '一句话身份'), textAt(profile, '外貌'), textAt(profile, '身份与经历'),
+  ].filter(part => part !== '').join('\n\n')
   const description = projectedDescription !== '' ? projectedDescription : structureDescription
   if (description === '') {
-    issues.push({ code: 'empty-description', level: 'bad', groupId: 'basic', key: '一句话背景' })
+    issues.push({ code: 'empty-description', level: 'bad', groupId: 'persona', key: '身份与经历' })
   } else if (chars(description) > LENGTH_LIMITS.descriptionChars) {
-    issues.push({ code: 'description-too-long', level: 'warn', groupId: 'basic', key: '一句话背景', detail: String(chars(description)) })
+    issues.push({ code: 'description-too-long', level: 'warn', groupId: 'persona', key: '身份与经历', detail: String(chars(description)) })
   }
 
-  // first_mes：优先看投影，其次看 opening
   const projectedFirst = typeof data['first_mes'] === 'string' ? data['first_mes'].trim() : ''
   const structureFirst = textAt(openingBucket, 'opening')
   if (projectedFirst === '' && structureFirst === '') {
     issues.push({ code: 'empty-first-mes', level: 'bad', groupId: 'opening', key: 'opening' })
   }
-
-  /*
-   * ⚠️ `l1-too-long` 分支已删（2026-11-01，审查低危项）：它读
-   * `extensions.aiwu.length.l1Chars`，但宿主后端**从不写这个键**（tavern.ts 的
-   * lengthWarnings 不落盘）→ 判断条件永远为假，是死分支。要本地按 L1 投影估算
-   * 代价又大（得拼全渲染流程），而且 `exportIssues` 目前没有 UI 调用方 ——
-   * 删掉比养着一条永不触发的告警便宜。将来宿主若开始给 `l1Chars`，再连数据源一起接。
-   */
 
   if (Object.keys(asObject(legacy['extra'])).length > 0) {
     issues.push({ code: 'legacy-extra', level: 'info', detail: String(Object.keys(asObject(legacy['extra'])).length) })

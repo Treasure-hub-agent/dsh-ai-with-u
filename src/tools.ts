@@ -232,7 +232,7 @@ export function createTools(store: Store, prompt: PromptController): ToolDef[] {
           // 会话绑定（本会话启用）还是全局启用：模型偶尔需要知道自己在哪个会话里
           source: target.source,
           sessionId: sessionId ?? '',
-          relationship: card?.['relationship'] ?? {},
+          relationship: card?.profile?.['关系与称呼'] ?? '',
           // 与 L1 / overview 同一口径：session 里的模式优先
           mode: resolveInteractionMode(session, prompt.snapshot()),
           turnCount: Number(session?.turn_count ?? 0) || 0,
@@ -447,7 +447,7 @@ export function createCardSaveTool(
         type: 'object',
         additionalProperties: true,
         required: true,
-        description: 'CCv3 的 data 部分：description / personality / scenario / first_mes / alternate_greetings / mes_example / system_prompt / post_history_instructions / character_book / extensions / tags 等。至少要有 description、personality、scenario、first_mes、mes_example 之一。',
+        description: 'CCv3 的 data 部分。v0.6.0 起人设写在 extensions.aiwu.profile（schema 2）：brief 一句话身份 / appearance 外貌 / personality 性格 / background 身份与经历 / scenario 世界与处境 / speech 说话与举止 / boundaries 禁区与雷区 / relationship 关系与称呼；另有 first_mes、alternate_greetings、mes_example、character_book、tags。data 里至少要有 profile 任一实质块或 first_mes / mes_example / description 之一；不要写旧的 basic/voice/world/interactionPref 分组。',
       },
       overwrite: {
         type: 'boolean',

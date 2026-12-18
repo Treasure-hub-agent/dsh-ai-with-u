@@ -18,7 +18,7 @@ import type { PromptController } from './prompt.js'
 import type { DistillArm, DistillKind } from './distill.js'
 import { distillFlowInfo } from './distill.js'
 import { parseCardBuffer } from './import-card.js'
-import { normalizeCard, cardName, collectCardWarnings, toLegacyView } from './tavern.js'
+import { normalizeCard, cardName, collectCardWarnings, toCardView } from './tavern.js'
 import { convertStPreset } from './preset.js'
 import { heavyPresetWarning } from './preset.js'
 
@@ -513,8 +513,8 @@ export function buildRoutes(
         send(res, 200, {
           ok: true,
           name,
-          // 过渡期双视图（C7）：`card` 保持旧 34 字段语义（面板不改也能活），`ccv3` 是完整对象
-          card: toLegacyView(ccv3),
+          // 双视图（C7）：`card` 是 schema 2 的粗颗粒编辑视图，`ccv3` 是完整对象（世界书 / 未知键）
+          card: toCardView(ccv3),
           ccv3,
           diary: await store.readDiary(name),
           session: (await store.readSession(name)) ?? {},
@@ -574,7 +574,7 @@ export function buildRoutes(
         send(res, 200, {
           ok: true,
           name: saved.name,
-          card: toLegacyView(saved.card),
+          card: toCardView(saved.card),
           ccv3: saved.card,
           warnings: saved.warnings,
         })

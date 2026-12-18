@@ -1002,19 +1002,19 @@ export function fetchOpeningState(name: string): Promise<OpeningState & { ok: tr
 /**
  * 组装一张最小可用的角色卡（新建角色用）。
  *
- * 对齐 `src/store.ts` 的 REQUIRED_FIELDS：name / basic / personality / relationship / source。
+ * schema 2：name / profile / opening / openings / mes_example / source。
  * 其余字段留空，交给用户后续在角色卡里补全——最少的信息也要能立刻启用。
  */
 export function draftCard(name: string, role: string, blurb: string): Card {
-  const basic: Record<string, unknown> = { 姓名: name }
-  if (role !== '') basic['身份'] = role
-  if (blurb !== '') basic['一句话背景'] = blurb
+  const profile: Record<string, unknown> = {}
+  if (role !== '') profile['一句话身份'] = role
+  if (blurb !== '') profile['身份与经历'] = blurb
   return {
     name,
-    basic,
-    personality: {},
-    relationship: {},
-    voice: {},
+    profile,
+    opening: '',
+    openings: [],
+    mes_example: '',
     source: 'custom',
   }
 }

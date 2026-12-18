@@ -376,6 +376,7 @@ export function CardEditor(props: {
   const {
     card, ccv3, droppedLore, name, source, busy, error, onCancel, onSave, t, closeSignal, onDirtyChange, closing = false,
   } = props
+  const versionMismatch = card.profile === undefined
 
   const [draft, setDraft] = useState<Draft>(() => toDraft(card))
   // 默认展开：基本信息 + 声线（灵魂字段），其余折叠，避免一屏全是输入框
@@ -563,6 +564,12 @@ export function CardEditor(props: {
         <span>{t('edit.readonlyHint')}</span>
       </div>
 
+      {versionMismatch && (
+        <div className="awu-err" style={{ margin: '0 16px 10px' }} role="alert">
+          <span>{t('edit.versionMismatch')}</span>
+        </div>
+      )}
+
       {error !== '' && (
         <div className="awu-err" style={{ margin: '0 16px 10px' }} role="alert">
           <span>{error}</span>
@@ -612,7 +619,7 @@ export function CardEditor(props: {
           className="awu-btn"
           data-kind="primary"
           onClick={save}
-          disabled={busy || closing || !dirty}
+          disabled={busy || closing || !dirty || versionMismatch}
         >
           {busy ? t('common.busy') : t('edit.save')}
         </button>

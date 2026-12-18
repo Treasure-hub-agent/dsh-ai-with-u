@@ -165,7 +165,7 @@ section('3. save → CCv3 落盘 + 索引更新 + 自动 disarm')
   const result = await tool.execute({ name: NAME, data: MINIMAL }, {})
   check(result.ok === true && result.action === 'created', `保存成功（action=${result.action}）`)
   check(result.name === NAME, '返回规范化的名字')
-  check(result.stats?.total === 34, `stats.total = ${result.stats?.total}（34 字段契约）`)
+  check(result.stats?.total === 18, `stats.total = ${result.stats?.total}（schema 2 字段契约 18 项）`)
   check(typeof result.stats?.filled === 'number' && result.stats.filled > 0, `stats.filled = ${result.stats?.filled}`)
   check(Array.isArray(result.warnings) && result.warnings.length > 0, `给了 ${result.warnings?.length} 条软警告（不阻断保存）`)
 
@@ -361,15 +361,18 @@ section('10. 端到端：arm → save 最小卡 → readCardView 能读到')
   const outcome = await registry.get('awu_card_save').execute({
     name: NAME,
     data: {
-      description: '身份：住在楼下的邻居',
-      personality: '关键词：安静、细心',
       first_mes: '（他提着一袋橘子站在门口）……正好，多买了。',
       alternate_greetings: ['（他把伞递给你）外面在下雨。', '（他在楼下招手）等我两分钟。'],
+      mes_example: '<START>\n{{user}}: 今天怎么回来这么晚？\n{{char}}: （把橘子往你怀里一塞）……顺路。',
       extensions: {
         aiwu: {
-          schema: 1,
-          voice: { selfRef: '我', callsUser: '你', pace: '慢，一句话说完就停' },
-          relationship: { startPoint: '邻居，搬来半年' },
+          schema: 2,
+          profile: {
+            brief: '住在楼下的邻居',
+            personality: '安静、细心',
+            speech: '慢，一句话说完就停；自称「我」；叫你「你」',
+            relationship: '邻居，搬来半年；他叫你「你」',
+          },
         },
       },
     },
@@ -378,10 +381,11 @@ section('10. 端到端：arm → save 最小卡 → readCardView 能读到')
 
   const view = await store.readCardView(NAME)
   check(view?.name === NAME, `readCardView 读到 name=${view?.name}`)
-  check(view?.basic?.['身份'] === '住在楼下的邻居', '旧视图能读到身份')
-  check(view?.opening?.includes('橘子'), '旧视图能读到开场白')
-  check(Array.isArray(view?.openings) && view.openings.length === 2, 'alternate_greetings 进了旧视图的 openings')
-  check(view?.voice?.['自称'] === '我', '模型给的 extensions.aiwu.voice 被保留（没被投影洗掉）')
+  check(view?.profile?.['一句话身份'] === '住在楼下的邻居', 'schema 2 视图能读到身份')
+  check(view?.opening?.includes('橘子'), 'schema 2 视图能读到开场白')
+  check(Array.isArray(view?.openings) && view.openings.length === 2, 'alternate_greetings 进了视图的 openings')
+  check(view?.profile?.['说话与举止']?.includes('慢，一句话说完就停'), '模型给的 profile.speech 被保留（没被投影洗掉）')
+  check(String(view?.mes_example ?? '').includes('顺路'), 'mes_example 进了编辑视图')
 
   // 面板侧的「新卡」判据：索引里有 + 视图读得出
   const index = await store.readIndex()
@@ -431,8 +435,23 @@ section('11. P0-8：蒸馏落盘的 CCv3 必须带齐五处原生投影（否则
   check(typeof d.post_history_instructions === 'string' && d.post_history_instructions.includes('收尾提醒'),
     'P0-8 盘上 post_history_instructions 非空且是投影', `实际：${JSON.stringify(String(d.post_history_instructions).slice(0, 40))}`)
   // 结构性内容不能被投影顺手洗掉
-  check(d.extensions?.aiwu?.voice?.catchphrases?.[0] === '不必了，谢谢。', '投影后结构里的声线原样还在')
+  check(String(d.extensions?.aiwu?.profile?.speech ?? '').includes('不必了，谢谢。'), '投影后结构里的声线原样还在')
   check(d.extensions?.aiwu?.imported === undefined, '自制卡不该产生 imported.raw（否则 L1 会走原文保真分支）')
+
+  // ---- v0.6.0：只有 extensions.aiwu.profile，没有任何原生位，也必须能过 substantive 校验并自动投影
+  arm.arm()
+  const pureName = '纯人设'
+  const pureOutcome = await registry.get('awu_card_save').execute({
+    name: pureName,
+    data: {
+      name: pureName,
+      extensions: { aiwu: { schema: 2, profile: { appearance: '银发金瞳，白色长风衣。', speech: '说话极轻，句尾带气音。' } } },
+    },
+  }, {})
+  check(pureOutcome.ok === true, '纯 profile（无任何原生位）也被 awu_card_save 接受')
+  const pureDisk = JSON.parse(await readFile(join(sandbox, 'characters', pureName, 'card.json'), 'utf8'))
+  check(String(pureDisk.data.description).includes('外貌：银发金瞳'), '纯 profile 自动投影 description 含外貌')
+  check(String(pureDisk.data.system_prompt).includes('说话极轻'), '纯 profile 自动投影 system_prompt')
 }
 
 // ================================================================ 12. 通道 kind
@@ -492,7 +511,7 @@ section('12. 时间窗通道 kind：distill（缺省）/ create（骨架卡 AI �
     ['[待补]', '待补标记'],
     ['[AI推断]', '推断标记'],
     ['3-5', '一次问完 3-5 个问题'],
-    ['voice.pace', '键名对照（禁止自创键）'],
+    ['profile.appearance', '键名对照（禁止自创键 / 外貌独立栏）'],
     ['不给角色改名', '名字强约束'],
   ]
   const missing = mustHave.filter(([kw]) => !createText.includes(kw)).map(([, label]) => label)

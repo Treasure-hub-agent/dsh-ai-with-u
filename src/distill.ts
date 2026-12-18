@@ -20,9 +20,9 @@ import {
   countFilledFields,
   lengthWarnings,
   normalizeCard,
-  toLegacyView,
+  toCardView,
   type CharacterCardV3,
-  type LegacyCardView,
+  type CardView,
 } from './tavern.js'
 
 /**
@@ -121,7 +121,7 @@ function buildCreateInstruction(flowPath: string, name?: string): string {
   const target = trimmed !== ''
     // 名字是**强约束**：awu_card_save 的 overwrite 按名字覆盖，改了名就等于新建一张空壳卡
     ? [
-      `本次要补全的骨架卡：**${trimmed}**（已在角色簿里，目前只有姓名 / 身份 / 一句话背景）`,
+      `本次要补全的骨架卡：**${trimmed}**（已在角色簿里，目前只有姓名 / 一句话身份 / 身份与经历）`,
       '',
       `**保存时必须用这个卡名**：\`name\` 与 \`data.name\` 都写「${trimmed}」，一个字都不要改`,
       `（按你自己的推断取名 = 目录里多出一张空壳卡，原来那张不会被补全）。`,
@@ -360,13 +360,13 @@ function clip(text: unknown, max: number): string {
 }
 
 /** 已有卡摘要（给"重名"错误体用；只给最少够判断的信息，不把整张卡吐给模型）。 */
-function summarizeExistingCard(view: LegacyCardView): NonNullable<SaveCardFailure['existing']> {
-  const basic = isRecord(view.basic) ? view.basic : {}
+function summarizeExistingCard(view: CardView): NonNullable<SaveCardFailure['existing']> {
+  const profile = isRecord(view.profile) ? view.profile : {}
   return {
     name: String(view.name ?? ''),
     filled: countFilledFields(view).filled,
-    identity: clip(basic['身份'], 40),
-    background: clip(basic['一句话背景'], 80),
+    identity: clip(profile['一句话身份'] ?? profile['身份与经历'], 40),
+    background: clip(profile['身份与经历'], 80),
     opening: clip(view.opening, 60),
   }
 }
@@ -379,7 +379,7 @@ function summarizeExistingCard(view: LegacyCardView): NonNullable<SaveCardFailur
  *
  * 校验顺序（写盘前全部过一遍）：
  *   1. 名字：`normalizeCharacterName`（路径分隔符 / Windows 非法字符 / 保留设备名 / 长度）；
- *   2. `data` 必须是对象，且至少有一项实质内容（description / personality / scenario / first_mes / mes_example）；
+ *   2. `data` 必须是对象，且至少有一项实质内容（原生五字段任一，或 `extensions.aiwu.profile` 的任一粗块）；
  *   3. 重名：已存在且没带 `overwrite: true` → 拒绝并给摘要（**不写盘**）；
  *   4. `normalizeCard` 补默认值 → `saveCard` 落 CCv3 + 更新索引。
  */
@@ -393,15 +393,19 @@ export async function saveCardFromModel(store: Store, input: SaveCardRequest): P
 
   const data = input.data
   if (!isRecord(data)) {
-    return { ok: false, code: 'invalid-data', error: 'data 必须是对象（CCv3 的 data 部分：description / personality / first_mes / character_book …）' }
+    return { ok: false, code: 'invalid-data', error: 'data 必须是对象（CCv3 的 data 部分：extensions.aiwu.profile / first_mes / character_book …）' }
   }
+  const extensions = isRecord(data['extensions']) ? data['extensions'] : {}
+  const aiwu = isRecord(extensions['aiwu']) ? extensions['aiwu'] : {}
+  const profileIn = isRecord(aiwu['profile']) ? aiwu['profile'] : {}
   const substantive = ['description', 'personality', 'scenario', 'first_mes', 'mes_example']
     .some(key => String(data[key] ?? '').trim() !== '')
+    || Object.values(profileIn).some(value => typeof value === 'string' && value.trim() !== '')
   if (!substantive) {
     return {
       ok: false,
       code: 'invalid-data',
-      error: 'data 里没有任何实质内容：description / personality / scenario / first_mes / mes_example 至少要有一样',
+      error: 'data 里没有任何实质内容：extensions.aiwu.profile（一句话身份、外貌、性格、经历等）或 description / first_mes / mes_example 至少要有一样',
     }
   }
 
@@ -436,15 +440,18 @@ export async function saveCardFromModel(store: Store, input: SaveCardRequest): P
     }
     throw error
   }
-  const view = toLegacyView(saved.card)
+  const view = toCardView(saved.card)
   const warnings: string[] = lengthWarnings(saved.card).map(w => w.message)
-  const voice = isRecord(view.voice) ? view.voice : {}
+  const profile = isRecord(view.profile) ? view.profile : {}
   const anchors = isRecord(view.memory_anchor) ? view.memory_anchor['要点'] : undefined
   if (String(view.opening ?? '').trim() === '' && !(Array.isArray(view.openings) && view.openings.length > 0)) {
     warnings.push('没有开场白（first_mes / alternate_greetings 都为空），第一次对话会从空白开始。')
   }
-  if (Object.keys(voice).length === 0) {
-    warnings.push('声线字段全空——「声线基因」是决定"像不像他"的灵魂字段，建议补到 extensions.aiwu.voice。')
+  if (String(profile['说话与举止'] ?? '').trim() === '') {
+    warnings.push('「说话与举止」为空——声线是决定"像不像他"的灵魂字段，建议补到 extensions.aiwu.profile.speech。')
+  }
+  if (String(profile['外貌'] ?? '').trim() === '') {
+    warnings.push('「外貌」为空——建议补一个独立的外貌栏（extensions.aiwu.profile.appearance），只写有出处、稳定可见的特征。')
   }
   if (!Array.isArray(anchors) || anchors.length === 0) {
     warnings.push('没有记忆锚点（extensions.aiwu.memoryAnchors），角色会缺少可复用的具体细节。')

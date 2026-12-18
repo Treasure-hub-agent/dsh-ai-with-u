@@ -63,9 +63,9 @@
 | Phase | 名称 | 输入 → 产物 |
 |---|---|---|
 | 1 | **接收设定**（含资料核实） | 作品名 / 原文 / 链接 → **设定清单**（来源列表 + 信息充足度初判） |
-| 2 | **五维提取** | 设定清单 → 五维条目，**每条带证据等级** |
-| 3 | **冲突检查** | 五维草稿 → **conflicts 记录**（裁决或 `[待补]`） |
-| 4 | **生成角色卡** | 五维 + 裁决 → 一张待保存的 CCv3 `data`（+ `character_book`） |
+| 2 | **六维提取** | 设定清单 → 六维条目，**每条带证据等级** |
+| 3 | **冲突检查** | 六维草稿 → **conflicts 记录**（裁决或 `[待补]`） |
+| 4 | **生成角色卡** | 六维 + 裁决 → 一张待保存的 CCv3 `data`（+ `character_book`） |
 | 5 | **告知用户** | 卡片 → **证据覆盖度 / 冲突 / 保存位置**三项汇报 |
 | 6 | **确认完整 → 保存** | 用户点头 → **调 `awu_card_save`** → 一句话确认 |
 | （可选） | 质量评分 | 默认**不跑**；用户问「这卡怎么样」时再算，见 §九 |
@@ -98,9 +98,10 @@
 
 | 查什么 | 怎么查 | 用来填 |
 |---|---|---|
-| 基础事实 | 作品官网 / 官方设定 / 百科 | `basic`、`world` |
-| **声线（最重要）** | 角色语音、剧情台词、PV / 动画台词；**中文查一遍、原文（日/英）再查一遍** | `voice` 七项 |
-| 性格与关系 | 官方设定 + 主线关键事件 + 人物关系条目 | `personality`、`relationship` |
+| 基础事实 | 作品官网 / 官方设定 / 百科 | `profile.brief`、`profile.background`、`profile.scenario` |
+| **外貌（独立大栏）** | 官方立绘 / 角色设定 / 立绘描述 / 场景描写 | `profile.appearance` |
+| **声线（最重要）** | 角色语音、剧情台词、PV / 动画台词；**中文查一遍、原文（日/英）再查一遍** | `profile.speech`、`profile.boundaries` |
+| 性格与关系 | 官方设定 + 主线关键事件 + 人物关系条目 | `profile.personality`、`profile.relationship` |
 | 名字对应 | **外服 / 原文名**（同名角色极多，名字错了整张卡就歪） | `name`、`source` |
 
 **策略（与老版 skill 相反，别照老习惯走）**：
@@ -132,22 +133,23 @@
 角色：<角色名>（原文名 / 别名）
 来源：模型知识 / 上传文本 / 粘贴文本 / 用户链接 / 联网检索（列出实际用到的 URL）
 身份：用户将以什么身份出场（没说就写「未定」，Phase 6 再问一句）
-充足度初判：五维各 高/中/低（见 §5.4）
+充足度初判：六维各 高/中/低（见 §5.4）
 ```
 
 ---
 
-## 三、Phase 2 · 五维提取（每条都要带证据等级）
+## 三、Phase 2 · 六维提取（每条都要带证据等级）
 
-### 3.1 五维
+### 3.1 六维
 
 | 维度 | 提取内容 | 落到卡里 |
 |---|---|---|
-| **profile** | 姓名 / 年龄 / 身份 / 一句话背景 | `basic.*` + `data.name` |
-| **personality** | 性格关键词 / 内在矛盾 / 三观倾向 | `personality.*` |
-| **interaction** | 说话节奏 / 爱用句式 / 自称 / 怎么称呼用户 / 情绪口头禅 / 禁忌词 / 小动作 | `voice.*`（**灵魂字段**） |
-| **memory** | 他自己的背景要点（对话能自然引用） | `world.*` + `memoryAnchors` |
-| **relations** | 人际关系网络 + 关系起点 | `relationship.*` + `character_book` |
+| **profile** | 姓名 / 一句话身份 / 身份与经历 | `profile.brief` + `profile.background` + `data.name` |
+| **appearance** | **外貌**：体型身高 / 发型发色 / 瞳色 / 五官肤质 / 常穿衣物 / 气质 | `profile.appearance`（**独立大栏，v2 新增**） |
+| **personality** | 性格 / 内在矛盾 / 对亲近之人的反差 | `profile.personality` |
+| **interaction** | 说话节奏 / 爱用句式 / 自称 / 口头禅 / 小动作 / 长度与表情 / 禁忌雷区 | `profile.speech` + `profile.boundaries`（**灵魂字段**） |
+| **memory** | 来处 / 落差 / 如今的日子 / 与用户的旧事 + 可复用的细节 | `profile.scenario` + `profile.background` + `memoryAnchors` |
+| **relations** | 关系起点 + 双方称呼 + 人际关系网络 | `profile.relationship` + `character_book` |
 
 提取以「**对话能用得上**」为纲：优先他怎么说话、怎么待人、心里在乎什么；
 百科式履历只保留**能自然引用为记忆锚点**的部分。
@@ -156,7 +158,7 @@
 
 | 档 | 名称 | 判定 | 用法 |
 |---|---|---|---|
-| **verbatim** | 原文直引 | 作品 / 文本中的原句或近乎原句 | 最高优先；`voice` 必用 |
+| **verbatim** | 原文直引 | 作品 / 文本中的原句或近乎原句 | 最高优先；`profile.speech` / `profile.appearance` 必用 |
 | **artifact** | 作品内事实 | 由情节、行为、事件推出的客观事实 | 正常使用 |
 | **impression** | 印象推断 | 由整体氛围与上下文得出的主观印象 | **保守使用**，写进卡时标 `[推断]` |
 
@@ -171,19 +173,21 @@
 对应到卡里就是：
 
 ```jsonc
-{ "field": "voice.catchphrases", "value": "诶诶诶", "grade": "verbatim", "source": "原作 第3章" }
+{ "field": "profile.speech", "value": "诶诶诶", "grade": "verbatim", "source": "原作 第3章" }
 ```
 
-- **`voice` 必须有出处**：`catchphrases` / `selfRef` / `callsUser` / `forbidden` 这几项，
-  每条都要能追到**具体台词**；追不到就**留空**——声线写错比空着更糟。
+- **`profile.speech` / `profile.appearance` 必须有出处**：台词与外貌特征都要能追到具体原文 /
+  官方立绘设定 / 场景描写；追不到就**留空**——写错比空着更糟。
+- **外貌不能从年龄栏捡**：旧的 `basic.age` 里曾混着「身高 142cm」这类线索，v2 必须在
+  `profile.appearance` 独立成栏，且只写证据支持、稳定可见的特征；衣着 / 临时状态放动态状态或开场白。
 - 印象级的条目**不要超过全部条目的一半**；过半说明你查得不够，回 Phase 1 再补。
-- 条目多的时候**不必每条都进 `items`**（会撑大卡）：把 `voice` / `personality` / `relations` 的关键条目
+- 条目多的时候**不必每条都进 `items`**（会撑大卡）：把 `profile.speech` / `profile.appearance` / `profile.personality` / `profile.relationship` 的关键条目
   （约 10–20 条）写进 `items`，其余用 `evidence.coverage` 计数即可。
 
 ### 3.4 世界观的口径（底色，不是主线）
 
 - 作品的设定只作**底色**收编：把「他曾经是谁、因何落到今天、如今靠什么过日子、你与他的旧」
-  写进 `world.*` —— 让角色带上**故事感**。
+  写进 `profile.scenario`（世界与处境）或 `profile.background`（身份与经历）—— 让角色带上**故事感**。
 - **原作主线不引入对话**：不设时间表（今晚/三天后）、不派任务（你去查/你去送）、
   不制造必须解决的悬念、不安排倒计时。
 - 判据：**背景有没有让用户觉得「我得做点什么」**？有 → 写过头了，退回来。
@@ -199,7 +203,7 @@
 
 ```jsonc
 {
-  "field": "basic.age",           // 冲突落在哪个字段
+  "field": "profile.background",    // 冲突落在哪个字段
   "a": "官方设定 26",              // 来源 A 的说法（带上来源类型更好）
   "b": "百度百科 24",              // 来源 B 的说法
   "verdict": "按官方设定取 26",     // 怎么裁的；裁不了写「用户未裁决，按缺失处理」
@@ -233,80 +237,81 @@
 
 | 放哪 | 放什么 | 效果 |
 |---|---|---|
-| `data.extensions.aiwu.*` | **常规人设**：性格、声线、关系、世界底色、动态状态、记忆锚点、互动偏好 | 插件据此生成**常驻**的 `description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions`，每轮都在 |
+| `data.extensions.aiwu.profile.*` | **常规人设**：一句话身份、外貌、性格、身份与经历、世界与处境、说话与举止、禁区与雷区、关系与称呼 | 插件据此确定性投影出 `description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions`，每轮都在 |
 | `data.first_mes` + `data.alternate_greetings` | 开场白 + 2–3 条备选 | 原生位，**必须自己写** |
+| `data.mes_example` | 2–3 组示例对话（照这个口气说话） | 原生位，可编辑；L1「示例对话」单卡上限 1200 字，超出截断 |
 | `data.character_book.entries[]` | **被问到时才需要的设定**：原作主线梗概、专有名词、势力/地点、人物关系网 | **关键词触发**才注入，平时不占 token |
 
-规则：常驻位只放「不说话就不像他」的东西；**能等到被问再说的，一律进世界书**。
+规则：常驻位只放「不说话就不像他」的东西；**能等到被问再说的，一律进世界书**。外貌是常驻的外观第一印象，不是世界书里碰运气才命中的考据。
 
 ### 5.2 `awu_card_save` 的 `data` 怎么填
 
-**先把五维落到 `aiwu`（这一步照表抄，别自己发明键名）**：
+**先把六维落到 `extensions.aiwu.profile`（schema 2，8 个粗颗粒散文块；旧的 `basic.* / voice.* / personality.* / world.* / interactionPref.*` 已废弃，不是新卡写法）**：
 
-| 五维（Phase 2） | 落到 `extensions.aiwu` |
+| 六维（Phase 2） | 落到 `extensions.aiwu` |
 |---|---|
-| profile | `basic.age` / `basic.identity` / `basic.background` |
-| personality | `personality.keywords` / `personality.contradiction` / `personality.towardClose` |
-| **interaction（声线）** | `voice.pace` / `voice.catchphrases` / `voice.selfRef` / `voice.callsUser` / `voice.emotes` / `voice.forbidden` / `voice.gestures` |
-| memory | `memoryAnchors`（string[]） |
-| relations | `relationship.startPoint` / `relationship.charCallsUser` / `relationship.userCallsChar` |
-| （另有四处不来自五维） | `world`（来处/落差/如今的日子/你与他的旧）、`dynamicState`（情绪/近况/此刻在做什么）、`interactionPref`（长度/表情/舒适区/雷区）、`userPersona`（你是谁/关系/共同经历/称呼替换名） |
+| profile | `profile.brief` / `profile.background` |
+| **appearance** | `profile.appearance`（string，独立外貌大栏） |
+| personality | `profile.personality` |
+| **interaction（声线）** | `profile.speech` / `profile.boundaries` |
+| memory | `profile.scenario` / `profile.background` + `memoryAnchors`（string[]） |
+| relations | `profile.relationship`（关系起点 + 双方称呼整块）+ `character_book` |
+| 机器语义可选位 | `dynamicState`（当前情绪/近况/此刻在做什么）、`userPersona`（你是谁/关系/共同经历/称呼替换名）、`prompt` |
 
-> 完整 34 项对照表见**文末附录 A**，拿不准某个内容该落哪就把附录 A 从头过一遍。
+> 8 个块和旧 34 项的精确映射见**文末附录 A**；拿不准某段文字该进哪一块就先把附录 A 过一遍。
+> 同一个意思只写一次：称呼留在 `profile.relationship`，不要再塞进 `profile.speech`；性格写成一篇，不分别建关键字 / 矛盾 / 亲近三栏。
 
-一次调用就够：
+一次调用就够（形状示例，内容不许照抄）：
 
 ```jsonc
 awu_card_save({
   "name": "虞照",
   "data": {
     "name": "虞照",                        // 与顶层 name 一致
-    "first_mes": "（把两袋菜往你怀里一塞）自己拿。",   // 必填：原生开场白（= 旧 opening）
-    "alternate_greetings": ["…", "…"],      // 2–3 条，风格切面不同（= 旧 openings）
+    "first_mes": "（把两袋菜往你怀里一塞）自己拿。",   // 原生开场白（必须）
+    "alternate_greetings": ["…", "…"],      // 2–3 条，风格切面不同
+    "mes_example": "<START>\n{{user}}: 今天怎么这么晚？\n{{char}}: （把钥匙晃了一下）路上排队。",  // 示例对话
 
     "extensions": {
       "aiwu": {
-        "schema": 1,
-        "basic":        { "age": "26", "identity": "…", "background": "…" },
-        "voice":        { "pace": "…", "catchphrases": ["…"], "selfRef": "…",
-                          "callsUser": "…", "emotes": ["…"], "forbidden": "…", "gestures": ["…"] },
-        "personality":  { "keywords": ["…"], "contradiction": "…", "towardClose": "…" },
-        "relationship": { "startPoint": "…", "charCallsUser": "…", "userCallsChar": "…" },
-        "world":        { "origin": "…", "gap": "…", "nowadays": "…", "sharedPast": "…" },
-        "userPersona":  { "who": "…", "relation": "…", "sharedHistory": "…", "displayName": "" },
-        "dynamicState": { "mood": "…", "recent": "…", "doing": "…" },
+        "schema": 2,
+        "profile": {
+          "brief": "合租室友 / 夜班护士",
+          "appearance": "（体型身高 / 发型发色 / 瞳色 / 五官 / 常穿什么 / 显眼标记 / 气质，只写有出处的）",
+          "personality": "（外在表现、内在矛盾、对亲近之人的反差，写成一篇）",
+          "background": "（身份、年龄、来处、关键经历、如今的日子、你与 TA 的旧事）",
+          "scenario": "（世界观底色与此刻的处境——底色，不是任务）",
+          "speech": "对话节奏：…\n爱用句式：…\n自称：…／口头禅／小动作／回复长度倾向／表情使用／话题舒适区",
+          "boundaries": "禁忌词：…\n雷区：…",
+          "relationship": "关系起点：…\n角色怎么称呼用户：…\n用户怎么称呼角色：…"
+        },
         "memoryAnchors": ["…", "…"],
-        "interactionPref": { "length": "…", "emoji": "…", "comfortZone": "…", "taboo": "…" },
+        "dynamicState": { "mood": "…", "recent": "…", "doing": "…" },
+        "userPersona":  { "who": "…", "relation": "…", "sharedHistory": "…", "displayName": "" },
 
-        // 证据（原流程的 full_card / manifest 就落在这里，不另建文件）
         "evidence": {
-          "items": [                         // 逐条：哪条是直引、哪条是印象，一目了然
-            { "field": "voice.catchphrases", "value": "诶诶诶", "grade": "verbatim", "source": "原作 第3章" },
-            { "field": "personality.keywords", "value": "话痨", "grade": "artifact", "source": "https://…" },
-            { "field": "relations.在意的人", "value": "很护着家里人", "grade": "impression", "source": "社区讨论" }
+          "items": [
+            { "field": "profile.appearance", "value": "…", "grade": "artifact", "source": "官方立绘/设定页 https://…" },
+            { "field": "profile.speech", "value": "…", "grade": "verbatim", "source": "原作 第3章" },
+            { "field": "profile.personality", "value": "……", "grade": "impression", "source": "https://…" }
           ],
           "coverage": { "verbatim": 12, "artifact": 7, "impression": 3 },
-          "sources": ["https://…", "…"],    // ★ 查过的 URL 全部放这里，**不要**放 data.source
-          "sufficiency": { "profile": "高", "personality": "中", "interaction": "高",
+          "sources": ["https://…", "…"],
+          "sufficiency": { "profile": "高", "appearance": "中", "personality": "中", "interaction": "高",
                            "memory": "中", "relations": "低" },
           "lite": false
         },
-
-        // 跨来源冲突的裁决记录（Phase 3 的产物，原流程的 conflicts）
         "conflicts": [
-          { "field": "basic.age", "a": "官方设定 26", "b": "百度百科 24",
-            "verdict": "按官方设定取 26", "resolved": true },
-          { "field": "world.origin", "a": "原作 南方小城", "b": "动画 北方",
-            "verdict": "用户未裁决，按缺失处理", "resolved": false }
+          { "field": "profile.appearance", "a": "官方立绘 银发", "b": "百科 黑发",
+            "verdict": "按官方立绘取 银发", "resolved": true }
         ]
       }
     },
 
-    "source": ["distill"],                  // 出处标识（distill / import / custom）——**不要塞资料 URL**；
-                                        // 研究引用一律进 aiwu.evidence.sources（见下）
-    "creator_notes": "蒸馏自《××》；印象级 3 条，relations 维度偏低（[待补]）",
+    "source": ["distill"],                  // 出处标识（distill / import / custom）——不要塞资料 URL
+    "creator_notes": "蒸馏自《××》；印象级 3 条，appearance / relations 维度偏低（[待补]）",
 
-    "character_book": {                     // 可选：只放"被问到才需要"的设定
+    "character_book": {
       "name": "××·设定集",
       "entries": [
         {
@@ -322,13 +327,14 @@ awu_card_save({
 })
 ```
 
-**别写这些原生位**：`description` / `personality` / `scenario` / `system_prompt` /
-`post_history_instructions` / `mes_example` —— 留空，插件保存时按 `aiwu` 结构**确定性生成**。
-（你若自己写了，插件只在为空时覆盖；但**绝不要和 `aiwu` 结构互相矛盾**。）
+**别写这些原生投影位**：`description` / `personality` / `scenario` / `system_prompt` /
+`post_history_instructions` —— 留空，插件保存时按 `profile` 结构**确定性投影**。
+`first_mes` / `alternate_greetings` / `mes_example` 是你必须自己写的原生位。
+（旧口径「只写 first_mes 就够」已作废：`data` 里只要有 `extensions.aiwu.profile` 任一实质块也算有内容。）
 
-> 一句话记法：**结构（`aiwu`）是权威，原生位是投影**。所以你只填 `aiwu` + `first_mes` +
-> `alternate_greetings` + 可选 `character_book` + `source`，其余交给插件。
-
+> 一句话记法：**`aiwu.profile` 是作者真相，原生位是投影**（有 `imported.raw` 的外部导入卡由原文优先）。
+> 你只填 `extensions.aiwu.profile` + `first_mes` + `alternate_greetings` + `mes_example` +
+> 可选 `character_book`，其余交给插件。
 ### 5.3 `character_book` 怎么写
 
 - **一条 = 一个主题**（一个组织 / 一个地名 / 一条主线梗概 / 一个人物关系网）。
@@ -338,7 +344,7 @@ awu_card_save({
 
 ### 5.4 信息充足度（强制）与 lite 轻量卡
 
-对五维**逐一**标 高 / 中 / 低：
+对六维**逐一**标 高 / 中 / 低：
 
 | 档 | 判据 | 处理 |
 |---|---|---|
@@ -348,15 +354,15 @@ awu_card_save({
 
 **lite 轻量卡**（冷门配角、素材稀薄）：
 
-- 只保留五必填：`name` / `basic`（至少身份）/ `personality`（关键词）/ `relationship`（起点）/ `source`；
+- 只保留最小可开聊：`name` / `profile.brief`（一句话身份）/ `profile.personality`（一段性格）/ `profile.relationship`（关系起点）/ `source`；外貌与声线等有证据就写，缺的标 `[待补]`；
 - `data.extensions.aiwu.evidence` 里写 `"lite": true`；
 - 跳过质量评分；对话时按已有信息即兴发挥；
 - 补全后**移除 lite 标记**即可升级成完整卡。
 
 ### 5.5 收尾前对一遍附录
 
-填完 `aiwu` 后，回到**文末附录 A**（34 项 → `extensions.aiwu` 对照表）逐行核一遍：
-有没有该填却漏的、有没有把内容塞错位置（例如把「关系起点」写进了 `world`）。
+填完 `profile` 后，回到**文末附录 A**（8 个 profile 块 + 机器字段）逐行核一遍：
+有没有该填却漏的、有没有把内容塞错位置（例如把称呼重复写进 `profile.speech`，或把外貌塞进 `profile.background`）。
 
 ---
 
@@ -364,7 +370,7 @@ awu_card_save({
 
 按清单报，不要贴整张卡：
 
-1. **证据覆盖度**：五维各自的充足度（高/中/低）+ 印象级条目占比 + 「⚠️ 单一来源」的部分。
+1. **证据覆盖度**：六维各自的充足度（高/中/低）+ 印象级条目占比 + 「⚠️ 单一来源」的部分。
    如果这次**没能联网**，第一句就说清。
 2. **冲突与处置**：哪些跨来源矛盾、按什么依据裁的、哪些留着让用户定（`[待补]`）——
    全部来自 `aiwu.conflicts`，`resolved: false` 的**逐条列给用户**，不能只报个数字。
@@ -411,8 +417,9 @@ awu_card_save({ "name": "虞照", "data": { …见 §5.2… } })
 
 **其它失败**（写盘权限 / 参数被拒）→ 把错误原话告一句 + 给下一步，**不要假装存成功**。
 
-> 注意：`data` 里**至少要有一样实质内容**（`description` / `personality` / `scenario` /
-> `first_mes` / `mes_example`）。我们只写 `first_mes` 就够了，但**开场白不能空**——空卡会被工具拒。
+> 注意：`data` 里**至少要有一样实质内容**——`extensions.aiwu.profile` 的任一块（一句话身份 / 外貌 / 性格 …）
+> 或原生 `first_mes` / `mes_example` / `description` 等都算。**开场白仍不能空**，人设块也要有内容；
+> 旧的「只写 first_mes 就够」已作废。
 
 ### 7.3 保存后：一句话确认，然后闭嘴
 
@@ -443,7 +450,7 @@ awu_card_save({ "name": "虞照", "data": { …见 §5.2… } })
     "phase_name": "冲突检查",
     "done_phases": 3,
     "next_phase": "生成角色卡",
-    "notes": "五维已提取；2 条冲突待用户裁决",
+    "notes": "六维已提取；2 条冲突待用户裁决",
     "updated_at": "2026-10-30T23:00:00+08:00"
   }
   ```
@@ -468,7 +475,7 @@ awu_card_save({ "name": "虞照", "data": { …见 §5.2… } })
 | 0.60 – 0.69 | 及格 |
 | < 0.60 | 不合格 |
 
-- 完整度：五维覆盖比例（0–1）。
+- 完整度：六维覆盖比例（0–1；六维 = profile / appearance / personality / interaction / memory / relations）。
 - 证据率：带**直引 / 事实**证据的条目占比（0–1）。
 - 冲突扣分：无未处置冲突 = 1；每 1 条未处置冲突 −0.1，下限 0。
 - 算分只在用户要求时进行，结论写进 `creator_notes` 即可；**不评分不影响保存**。
@@ -477,15 +484,17 @@ awu_card_save({ "name": "虞照", "data": { …见 §5.2… } })
 
 ## 十、交卡前自检（逐条过，再调保存）
 
-- [ ] `voice` 的 `pace` / `catchphrases` / `selfRef` / `forbidden`**没有一个空着**——废卡高发区。
+- [ ] `profile.speech` / `profile.boundaries` 没空着——嘴不像 TA 是废卡高发区；没把握的禁忌宁可不写。
+- [ ] `profile.appearance` 独立成栏、每条特征都有出处（没有就 `[待补]`）；没把旧 `basic.age` 里的「外貌是少女…」混写原样搬过来。
+- [ ] `mes_example` 已写（2–3 组 `<START>` / `{{user}}` / `{{char}}` 示例），且不是照抄情节。
 - [ ] 每条声线与性格结论都有证据等级 + 出处，没有一句是「通用印象」。
 - [ ] 印象级条目没过半；过半数 → 回 Phase 1 补查。
 - [ ] `conflicts` 全部有处置或标了 `[待补]`，**没有未处置冲突进卡**。
-- [ ] 五维充足度已逐个标注；`低` 的维度没有编造内容。
+- [ ] 六维充足度已逐个标注；`低` 的维度没有编造内容。
 - [ ] `memoryAnchors` 是具体细节（谁欠谁一顿饭、哪只手有疤），不是形容词。
 - [ ] `first_mes` 能直接当第一条消息发出去，且一听就是这个人；`alternate_greetings` 2–3 条。
 - [ ] 常驻位只放「不说话就不像他」的东西；主线梗概 / 名词表 / 关系网都在 `character_book`。
-- [ ] 没写 `description` / `personality` / `scenario` / `system_prompt` 这些原生投影（留给插件生成）。
+- [ ] 没写 `description` / `personality` / `scenario` / `system_prompt` / `post_history_instructions` 这些原生投影（留给插件生成）；`first_mes` / `alternate_greetings` / `mes_example` 已写。
 - [ ] 数组字段真的是数组；拿不到的键是**省略**的，不是空串。
 - [ ] 只调用了 `awu_card_save`，没动别的 `awu_*` 工具。
 - [ ] 没有输出 JSON 代码块，没有演角色，没有给示例台词。
@@ -507,52 +516,35 @@ awu_card_save({ "name": "虞照", "data": { …见 §5.2… } })
 
 ---
 
-## 附录 A：34 项人设维度 → `extensions.aiwu` 对照表（Phase 4 照它填）
+## 附录 A：schema 2 人设块 → `extensions.aiwu` 对照表（Phase 4 照它填）
 
-> 这张表是我们独有的（原 skill 没有）。Phase 4 组装 `data` 时逐行对照，**别自己发明键名**。
+> 这张表是我们独有的。Phase 4 组装 `data` 时逐行对照，不要自创 key。
 
 | # | 内容 | `aiwu` 键 | 类型 |
 |---|---|---|---|
-| 1 | 年龄 | `basic.age` | string |
-| 2 | 身份 | `basic.identity` | string |
-| 3 | 一句话背景 | `basic.background` | string |
-| 4 | 对话节奏 | `voice.pace` | string |
-| 5 | 爱用句式 | `voice.catchphrases` | string[] |
-| 6 | 自称 | `voice.selfRef` | string |
-| 7 | 对用户的称呼 | `voice.callsUser` | string |
-| 8 | 情绪口头禅 | `voice.emotes` | string[] |
-| 9 | 禁忌词 | `voice.forbidden` | string |
-| 10 | 非语言小动作 | `voice.gestures` | string[] |
-| 11 | 性格关键词 | `personality.keywords` | string[] |
-| 12 | 内在矛盾 | `personality.contradiction` | string |
-| 13 | 对待亲近之人 | `personality.towardClose` | string |
-| 14 | 关系起点 | `relationship.startPoint` | string |
-| 15 | 角色怎么称呼用户 | `relationship.charCallsUser` | string |
-| 16 | 用户怎么称呼角色 | `relationship.userCallsChar` | string |
-| 17 | 来处 | `world.origin` | string |
-| 18 | 落差 | `world.gap` | string |
-| 19 | 如今的日子 | `world.nowadays` | string |
-| 20 | 你与他的旧 | `world.sharedPast` | string |
-| 21 | 记忆锚点 | `memoryAnchors` | string[] |
-| 22 | 当前情绪 | `dynamicState.mood` | string |
-| 23 | 近况 | `dynamicState.recent` | string |
-| 24 | 此刻在做什么 | `dynamicState.doing` | string |
-| 25 | 回复长度倾向 | `interactionPref.length` | string |
-| 26 | 表情使用 | `interactionPref.emoji` | string |
-| 27 | 话题舒适区 | `interactionPref.comfortZone` | string |
-| 28 | 雷区 | `interactionPref.taboo` | string |
-| 29 | 你是谁（用户自设） | `userPersona.who` | string |
-| 30 | 与 TA 的关系 | `userPersona.relation` | string |
-| 31 | 共同经历 | `userPersona.sharedHistory` | string |
-| 32 | 称呼替换名 | `userPersona.displayName` | string（可空） |
-| 33 | 开场白 | `data.first_mes` | string（**原生位**，模型手写） |
-| 34 | 备选开场 | `data.alternate_greetings` | string[]（**原生位**，2–3 条） |
+| 1 | 一句话身份 | `profile.brief` | string |
+| 2 | **外貌** | `profile.appearance` | string（独立大栏） |
+| 3 | 性格 | `profile.personality` | string |
+| 4 | 身份与经历 | `profile.background` | string |
+| 5 | 世界与处境 | `profile.scenario` | string |
+| 6 | 说话与举止 | `profile.speech` | string |
+| 7 | 禁区与雷区 | `profile.boundaries` | string |
+| 8 | 关系与称呼 | `profile.relationship` | string |
+| 9 | 记忆锚点 | `memoryAnchors` | string[] |
+| 10 | 当前情绪 | `dynamicState.mood` | string |
+| 11 | 近况 | `dynamicState.recent` | string |
+| 12 | 此刻在做什么 | `dynamicState.doing` | string |
+| 13 | 你是谁（用户自设） | `userPersona.who` | string |
+| 14 | 与 TA 的关系 | `userPersona.relation` | string |
+| 15 | 共同经历 | `userPersona.sharedHistory` | string |
+| 16 | 称呼替换名 | `userPersona.displayName` | string（可空） |
+| 17 | 开场白 | `data.first_mes` | string（**原生位**，手写） |
+| 18 | 备选开场 | `data.alternate_greetings` | string[]（**原生位**，2–3 条） |
+| 19 | 示例对话 | `data.mes_example` | string（**原生位**，2–3 组，照口气） |
 
 约定：
-
-- 数组字段就给**数组**（别写「我跟你说、真的」一句话；插件不会替你猜）。
-- 拿不到的键**整键省略**，不要写空串。
-- `schema` 恒为 `1`；`displayName` 留空表示渲染成「你」。
+- `profile` 的 8 个块都是**自由文本，一块写清一类事**。不再存在 `voice.* / basic.* / world.* / interactionPref.*` 这些 schema 1 旧键；旧卡由插件读时迁移并保留 `legacy.v1Snapshot`。
+- 找不到证据的块**整键省略**，不要写空串、不要写 `null`；外貌没有可靠出处就写 `[待补]` 前先省略。
+- `schema` 恒为 **2**；`displayName` 留空表示渲染成「你」。
 - `name` 只在两处出现：工具参数 `name` 与 `data.name`，必须一致。
-- 表里没有的三样由 Phase 3 / Phase 5 产出：证据 → `aiwu.evidence`，冲突 → `aiwu.conflicts`，
-  来源 → `data.source`。
+- 证据 → `aiwu.evidence`（`field` 指 `profile.*` 新路径；旧卡里的 v1 指针是冻结审计、不可当字段读）；冲突 → `aiwu.conflicts`；来源 → `aiwu.evidence.sources`。

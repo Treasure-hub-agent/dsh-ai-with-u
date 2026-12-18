@@ -6,7 +6,8 @@
  *   2. 迁移：34 字段逐字段映射进 `data.extensions.aiwu`，认不出的键进 `legacy.extra`（不丢数据）；
  *   3. 投影：结构（extensions.aiwu）→ 原生字段（description/personality/scenario/system_prompt/
  *      post_history_instructions/first_mes/alternate_greetings）**单向**生成，原生永不反写结构；
- *   4. 旧视图：`toLegacyView` / `fromLegacyView` 给面板与工具做过渡期兼容（34 字段视图）；
+ *   4. 编辑视图：`toCardView` / `fromCardView` 给面板与工具（schema 2 的粗颗粒视图；
+ *      `toLegacyView` / `fromLegacyView` 仅保留为指向同一新形状的弃用别名）；
  *   5. 渲染：`renderL1` 把卡 + 外部段落拼成提示词 L1 段（顺序见 docs/design/2026-10-30-tavern-card.md §3.2）；
  *   6. 世界书：`selectLoreEntries` 纯函数选条目（匹配/预算/去重），**默认值待调研定稿**（见 LORE_DEFAULTS）；
  *   7. 宏替换与装饰器；8. 忘却（全卡按句手术）；9. 长度统计与软警告。
@@ -21,8 +22,10 @@ import { createContext, Script } from 'node:vm'
 
 export const CARD_SPEC = 'chara_card_v3'
 export const CARD_SPEC_VERSION = '3.0'
-/** `extensions.aiwu` 自身的格式版本，只增不改。 */
-export const AWU_SCHEMA = 1
+/** `extensions.aiwu` 自身的格式版本。v2 = profile 粗颗粒作者层（详见 2026-12-17 设计稿）。 */
+export const AWU_SCHEMA = 2
+/** v1 的旧 schema 编号；只用于迁移判定与快照。 */
+export const AWU_SCHEMA_V1 = 1
 
 /** `mes_example` 进 L1 的字符预算（§3.4）。 */
 export const MES_EXAMPLE_BUDGET = 1200
@@ -37,7 +40,7 @@ export const LORE_ENTRY_SOFT_LIMIT = 4000
 
 /** 长度软警告阈值（§5.1）；条目偏长阈值见 {@link LORE_ENTRY_SOFT_LIMIT}（单一真源）。 */
 export const LENGTH_LIMITS = {
-  description: 1200,
+  description: 1600,
   l1Static: 3000,
   loreEntry: LORE_ENTRY_SOFT_LIMIT,
   loreTotal: 20000,
@@ -135,6 +138,20 @@ export interface CharacterBook {
   entries: CharacterBookEntry[]
 }
 
+/** v2 作者层：8 个粗颗粒自由文本块（唯一作者真相；导入卡原文走 imported.raw）。 */
+export interface AiwuProfile {
+  brief?: string
+  appearance?: string
+  personality?: string
+  background?: string
+  scenario?: string
+  speech?: string
+  boundaries?: string
+  relationship?: string
+  [key: string]: unknown
+}
+
+/** v1 旧分组（只用于读时迁移；迁移后整包进 legacy.v1Snapshot）。 */
 export interface AiwuBasic {
   [key: string]: unknown
   age?: string
@@ -232,6 +249,10 @@ export interface AiwuLegacy {
   source?: string
   /** 认不出的旧键：原样 JSON。 */
   extra?: Json
+  /** v1 → v2 迁移前的旧分组整包（含未知键）。只做回溯，不再参与渲染。 */
+  v1Snapshot?: Json
+  /** 旧卡 `basic.姓名` 与 data.name 不一致时的真名。 */
+  realName?: string
 }
 
 export interface AiwuImported {
@@ -244,6 +265,9 @@ export interface AiwuImported {
 export interface AiwuExtension {
   schema?: number
   updated_at?: string
+  /** v2 粗颗粒作者层。 */
+  profile?: AiwuProfile
+  /** @deprecated v1 旧分组；只在迁移读路径出现，迁移后不再写。 */
   basic?: AiwuBasic
   personality?: AiwuPersonality
   voice?: AiwuVoice
@@ -306,23 +330,38 @@ export interface CharacterCardV3 {
   [key: string]: unknown
 }
 
-/** 旧 34 字段视图（面板与工具在过渡期的读写形状，键名必须与 `client/card-schema.ts` 的 GROUPS 一致）。 */
-export interface LegacyCardView {
+/** 编辑面用到的 8 个中国键（`client/card-schema.ts` 的 GROUPS 逐字对齐）。 */
+export interface CardProfileView {
+  一句话身份?: string
+  外貌?: string
+  性格?: string
+  身份与经历?: string
+  世界与处境?: string
+  说话与举止?: string
+  禁区与雷区?: string
+  关系与称呼?: string
+  [key: string]: unknown
+}
+
+/**
+ * schema 2 的编辑视图（中文键）。`/character` 的 `card` 与工具读的都是它。
+ * 机器语义字段（记忆锚点 / 动态状态 / 用户身份）保持原来的中文键小对象。
+ */
+export interface CardView {
   name: string
-  basic?: Record<string, string>
-  voice?: Record<string, string | string[]>
-  personality?: Record<string, string | string[]>
-  relationship?: Record<string, string>
-  world?: Record<string, string>
+  profile?: CardProfileView
   memory_anchor?: Record<string, string[]>
   dynamic_state?: Record<string, string>
-  interaction_pref?: Record<string, string>
   user_persona?: Record<string, string>
   source?: string
   opening?: string
   openings?: string[]
+  mes_example?: string
   [key: string]: unknown
 }
+
+/** 弃用别名：仍是 schema 2 新形状（旧名不再生成旧 34 字段视图）。 */
+export type LegacyCardView = CardView
 
 export interface NormalizeOptions {
   /** 注入"现在"：纯函数不读系统时钟。省略时不写任何时间戳（保证幂等）。 */
@@ -410,13 +449,167 @@ export function awiuOf(card: CharacterCardV3 | CardData): AiwuExtension | undefi
   return isRecord(aiwu) ? aiwu as AiwuExtension : undefined
 }
 
+/** v1 的 6 个旧分组根（活动层里不再出现；读时升级并快照进 legacy.v1Snapshot）。 */
+const AIWU_V1_ROOTS = ['basic', 'voice', 'personality', 'relationship', 'world', 'interactionPref'] as const
+
+/** 这份 aiwu 是否还带着 v1 的分组（schema 数值不是唯一判据）。 */
+function hasAiwuV1Groups(aiwu: Record<string, unknown>): boolean {
+  return AIWU_V1_ROOTS.some(key => isRecord(aiwu[key]))
+}
+
+/** v1 文本行的统一格式：`标签：内容`；空内容返回空串（不产生空标签）。 */
+function v1Line(label: string, value: unknown): string {
+  const text = Array.isArray(value) ? list(value).join('／') : str(value).trim()
+  return text === '' ? '' : `${label}：${text}`
+}
+
+/**
+ * v1 分组 → v2 profile 的确定性合成器（升级 / 旧中文 34 字段迁移共用口径）。
+ * 去重规则：按原始字符串 trim 后**完全相等**才跳过；不做子串/语义猜测。
+ */
+function profileFromAiwuV1(aiwu: Record<string, unknown>): AiwuProfile {
+  const basic = rec(aiwu['basic'])
+  const voice = rec(aiwu['voice'])
+  const persona = rec(aiwu['personality'])
+  const relation = rec(aiwu['relationship'])
+  const world = rec(aiwu['world'])
+  const pref = rec(aiwu['interactionPref'])
+
+  const profile: AiwuProfile = {}
+
+  const brief = str(basic['identity']).trim()
+  if (brief !== '') profile.brief = brief
+
+  // 外貌：旧 schema 没有这个栏位——不从 age / 其他字段猜（旧卡留给用户补）。
+
+  const personalityLines: string[] = []
+  const keywords = list(persona['keywords'])
+  if (keywords.length > 0) personalityLines.push(`关键词：${keywords.join('、')}`)
+  const contradiction = v1Line('内在矛盾', persona['contradiction'])
+  if (contradiction !== '') personalityLines.push(contradiction)
+  const towardClose = v1Line('对待亲近之人', persona['towardClose'])
+  if (towardClose !== '') personalityLines.push(towardClose)
+  if (personalityLines.length > 0) profile.personality = personalityLines.join('\n')
+
+  const backgroundLines: string[] = []
+  // 旧 basic.age 里可能混着「外貌是少女……身高……」这种非年龄句：用中性的「基本信息」保留原文，不装成年龄。
+  if (str(basic['age']).trim() !== '') backgroundLines.push(`基本信息：${str(basic['age']).trim()}`)
+  if (str(basic['background']).trim() !== '') backgroundLines.push(str(basic['background']).trim())
+  if (backgroundLines.length > 0) profile.background = backgroundLines.join('\n\n')
+
+  const scenarioLines: string[] = []
+  for (const [label, key] of [
+    ['来处', 'origin'], ['落差', 'gap'], ['如今的日子', 'nowadays'], ['你与他的旧', 'sharedPast'],
+  ] as const) {
+    const line = v1Line(label, world[key])
+    if (line !== '') scenarioLines.push(line)
+  }
+  if (scenarioLines.length > 0) profile.scenario = scenarioLines.join('\n')
+
+  // 说话与举止：声线 + 互动偏好（称呼留在关系块，见下；禁忌雷区单独成块）。
+  const speechLines: string[] = []
+  const seenSpeech = new Set<string>()
+  const addSpeech = (label: string, value: unknown): void => {
+    const text = Array.isArray(value) ? list(value).join('／') : str(value).trim()
+    if (text === '' || seenSpeech.has(text)) return
+    seenSpeech.add(text)
+    speechLines.push(`${label}：${text}`)
+  }
+  addSpeech('对话节奏', voice['pace'])
+  addSpeech('爱用句式', voice['catchphrases'])
+  addSpeech('自称', voice['selfRef'])
+  addSpeech('情绪口头禅', voice['emotes'])
+  addSpeech('非语言小动作', voice['gestures'])
+  addSpeech('回复长度倾向', pref['length'])
+  addSpeech('表情使用', pref['emoji'])
+  addSpeech('话题舒适区', pref['comfortZone'])
+  if (speechLines.length > 0) profile.speech = speechLines.join('\n')
+
+  const boundaryLines: string[] = []
+  const seenBoundary = new Set<string>()
+  const addBoundary = (label: string, value: unknown): void => {
+    const text = str(value).trim()
+    if (text === '' || seenBoundary.has(text)) return
+    seenBoundary.add(text)
+    boundaryLines.push(`${label}：${text}`)
+  }
+  addBoundary('禁忌词', voice['forbidden'])
+  addBoundary('雷区', pref['taboo'])
+  if (boundaryLines.length > 0) profile.boundaries = boundaryLines.join('\n')
+
+  // 关系与称呼：关系起点 + 双方称呼（+ 声线里的称呼，若与关系栏不同则保留）。
+  const relationLines: string[] = []
+  const seenRelation = new Set<string>()
+  const addRelation = (label: string, value: unknown): void => {
+    const text = str(value).trim()
+    if (text === '' || seenRelation.has(text)) return
+    seenRelation.add(text)
+    relationLines.push(`${label}：${text}`)
+  }
+  addRelation('关系起点', relation['startPoint'])
+  const relCallsUser = str(relation['charCallsUser']).trim()
+  const voiceCallsUser = str(voice['callsUser']).trim()
+  if (relCallsUser !== '') addRelation('角色怎么称呼用户', relCallsUser)
+  if (voiceCallsUser !== '' && voiceCallsUser !== relCallsUser) {
+    addRelation(relCallsUser !== '' ? '对用户的称呼（声线）' : '角色怎么称呼用户', voiceCallsUser)
+  }
+  addRelation('用户怎么称呼角色', relation['userCallsChar'])
+  if (relationLines.length > 0) profile.relationship = relationLines.join('\n')
+
+  return profile
+}
+
+/**
+ * v1 → v2 升级（纯函数、幂等）。
+ *
+ * 判据是「还有没有 v1 分组」而非只看 schema：schema 缺失按 v1 处理，schema===1 却已有 profile、
+ * schema===2 却还混着 v1 分组，都能稳定收敛。已有非空 profile 永远优先，v1 只补缺。
+ * 旧分组整包（含未知子键）深拷贝进 `legacy.v1Snapshot`，之后从活动层删除。
+ */
+export function upgradeAiwuToV2(data: CardData): boolean {
+  const aiwu = awiuOf(data)
+  if (aiwu === undefined) return false
+  const raw = aiwu as unknown as Record<string, unknown>
+  if (!hasAiwuV1Groups(raw)) {
+    if (aiwu.schema !== AWU_SCHEMA) aiwu.schema = AWU_SCHEMA
+    return false
+  }
+
+  const derived = profileFromAiwuV1(raw)
+  const merged: AiwuProfile = isRecord(aiwu.profile) ? { ...(aiwu.profile as Record<string, unknown>) } : {}
+  for (const [key, value] of Object.entries(derived)) {
+    if (str(merged[key]).trim() === '') merged[key] = value
+  }
+  for (const key of Object.keys(merged)) {
+    if (isEmptyText(merged[key])) delete merged[key]
+  }
+  aiwu.profile = merged
+
+  const legacy: AiwuLegacy = isRecord(aiwu.legacy) ? { ...(aiwu.legacy as AiwuLegacy) } : {}
+  if (legacy.v1Snapshot === undefined) {
+    const snapshot: Json = {}
+    for (const key of AIWU_V1_ROOTS) {
+      if (raw[key] !== undefined) snapshot[key] = clone(raw[key])
+    }
+    legacy.v1Snapshot = snapshot
+  }
+  const realName = str(rec(aiwu.basic)['realName']).trim()
+  if (realName !== '' && str(legacy.realName).trim() === '') legacy.realName = realName
+  aiwu.legacy = legacy
+
+  for (const key of AIWU_V1_ROOTS) delete raw[key]
+  aiwu.schema = AWU_SCHEMA
+  return true
+}
+
 function ensureAiwu(data: CardData): AiwuExtension {
   const extensions = isRecord(data.extensions) ? data.extensions : {}
   data.extensions = extensions
   const existing = extensions['aiwu']
   const aiwu: AiwuExtension = isRecord(existing) ? existing as AiwuExtension : {}
   extensions['aiwu'] = aiwu
-  if (typeof aiwu.schema !== 'number') aiwu.schema = AWU_SCHEMA
+  // 仍是 v1 分组半成品的卡先不盖章：交给 upgradeAiwuToV2 判定（schema 缺失按 v1 处理）。
+  if (typeof aiwu.schema !== 'number' && !hasAiwuV1Groups(aiwu as unknown as Record<string, unknown>)) aiwu.schema = AWU_SCHEMA
   return aiwu
 }
 
@@ -451,11 +644,12 @@ export function normalizeCard(input: unknown, opts: NormalizeOptions = {}): Char
   if (isV3Card(input)) {
     const card = clone(input)
     fillDataDefaults(card.data, opts)
+    upgradeAiwuToV2(card.data)
     deriveFromNative(card.data, opts)
-    // 结构是权威、原生位是投影：归一化结束时把**空着的**投影补上（P0-8）。
-    // 蒸馏卡走到这里时 `aiwu` 齐全而原生位全空，不补就是落盘空卡；已经写了原生内容的
-    // （模型亲手给的、或外部导入卡的原文）由 `projectNative` 内部逐字段让路，一个字不动。
-    projectNative(card.data)
+    absorbInternalNativeText(card.data)
+    // v2：内部卡的 profile 是唯一作者真相，归一时就把投影对齐（不在 UI 首次保存时才覆盖）。
+    // 外部导入卡的 imported.raw 由 projectNative 的 mayWrite 逐字段让路，不受影响。
+    projectNative(card.data, { overwrite: true, clearEmpty: true })
     return card
   }
   if (isV2Card(input)) {
@@ -466,8 +660,10 @@ export function normalizeCard(input: unknown, opts: NormalizeOptions = {}): Char
       data: clone(rec(source['data'])) as unknown as CardData,
     }
     fillDataDefaults(card.data, opts)
+    upgradeAiwuToV2(card.data)
     deriveFromNative(card.data, { ...opts, from: opts.from ?? 'native' })
-    projectNative(card.data)
+    absorbInternalNativeText(card.data)
+    projectNative(card.data, { overwrite: true, clearEmpty: true })
     return card
   }
   if (isLegacyCard(input)) return migrateLegacyCard(rec(input), opts)
@@ -542,79 +738,63 @@ function fillBookDefaults(book: CharacterBook): void {
 }
 
 /**
- * 外部原生卡（V2/V3 但没有 `extensions.aiwu`）→ 尽力反解出结构化镜像。
+ * 从 v2 写法的 `description` 里拆出「身份 / 外貌 / 背景」（按空行分段、段首标签）。
  *
- * 只填空缺，不覆盖已有内容；同时把原生原文 stash 进 `imported.raw`，
- * 这样 L1 渲染优先用原文（保真），结构只服务编辑器。
+ * 外部酒馆卡的 description 一般没有这三种标签 → 整段作为 background（**不猜外貌**）。
+ * 自己投影出的 description 带 `身份：` 与 `外貌：` 两段，拆回来可原样往返。
  */
-/** 结构化字段名（出现任一即认为"这张卡有结构"，渲染走结构而不是原文保真）。 */
-const STRUCTURE_KEYS = [
-  'basic', 'personality', 'voice', 'world', 'relationship',
-  'userPersona', 'dynamicState', 'interactionPref',
-] as const
-
-/**
- * 从 `description` 里拆出「身份 / 背景」。
- *
- * 认两种写法：带标签（`身份：…` / `背景：…`，按空行分段）与不带标签（整段当背景）。
- * 为什么需要它：模型/外部卡往往只给 `description` 而没给 `extensions.aiwu.basic`，
- * 不拆的话编辑器里「身份」永远是空的，忘却/重名摘要也拿不到人设一句话。
- */
-function parseIdentityBackground(description: string): { identity?: string; background?: string } {
+function parseDescriptionV2(description: string): { brief?: string; appearance?: string; background?: string } {
   const text = description.trim()
   if (text === '') return {}
   const paragraphs = text.split(/\n{2,}/u).map(p => p.trim()).filter(p => p !== '')
-  let identity: string | undefined
-  let background: string | undefined
-  const rest: string[] = []
+  let brief: string | undefined
+  let appearance: string | undefined
+  const backgroundParts: string[] = []
   for (const paragraph of paragraphs) {
-    const match = /^(身份|背景)[：:]\s*([\s\S]*)$/u.exec(paragraph)
+    const match = /^(身份|外貌|背景)[：:]\s*([\s\S]*)$/u.exec(paragraph)
     if (match !== null) {
-      if (match[1] === '身份') { identity = (match[2] ?? '').trim(); continue }
-      if (match[1] === '背景') { background = (match[2] ?? '').trim(); continue }
+      if (match[1] === '身份') { brief = (match[2] ?? '').trim(); continue }
+      if (match[1] === '外貌') { appearance = (match[2] ?? '').trim(); continue }
+      if (match[1] === '背景') { backgroundParts.push((match[2] ?? '').trim()); continue }
     }
-    rest.push(paragraph)
+    backgroundParts.push(paragraph)
   }
-  if (background === undefined && rest.length > 0) background = rest.join('\n\n')
+  const background = backgroundParts.filter(p => p !== '').join('\n\n')
   return {
-    ...(identity !== undefined && identity !== '' ? { identity } : {}),
-    ...(background !== undefined && background !== '' ? { background } : {}),
+    ...(brief !== undefined && brief !== '' ? { brief } : {}),
+    ...(appearance !== undefined && appearance !== '' ? { appearance } : {}),
+    ...(background !== '' ? { background } : {}),
   }
 }
 
 /**
- * 外部原生卡 → 结构化镜像（**只补缺，绝不覆盖**）。
+ * 外部原生卡 → v2 profile 镜像（**只补缺，绝不覆盖**）；无结构的外部卡同时 stash `imported.raw`。
  *
- * v0.2.0 修订：原来"只要有 aiwu 就整个 return"，导致模型/编辑器给的卡里
- * `description` 有了、`awiu.basic.identity` 却永远是空（旧视图/忘却/重名摘要都读不到）。
- * 现在改成逐字段补缺；`imported.raw` 只在"完全没有结构"的外部卡上整段 stash
- * （有结构时渲染走结构，避免同一段内容两个来源打架）。
+ * 顺序：先 upgrade（v1 / 半成品都归一）→ 补 profile 缺字段 → 无结构外部卡 stash raw。
+ * `legacy` 只做字段级合并：`legacy.from` 缺失时不会把已有的 v1Snapshot / realName 盖掉。
  */
 export function deriveFromNative(data: CardData, opts: NormalizeOptions = {}): void {
+  if (awiuOf(data) !== undefined) upgradeAiwuToV2(data)
   const aiwu = ensureAiwu(data)
-  const hasStructure = STRUCTURE_KEYS.some(key => aiwu[key] !== undefined)
-  if (aiwu.legacy?.from === undefined) {
-    aiwu.legacy = {
-      from: opts.from ?? (hasStructure ? 'aiwu-v1' : 'native'),
-      ...(opts.now !== undefined ? { at: isoLocal(opts.now) } : {}),
-    }
+  const profile: AiwuProfile = isRecord(aiwu.profile) ? { ...(aiwu.profile as Record<string, unknown>) } : {}
+  const hasStructure = Object.keys(profile).some(key => !isEmptyText(profile[key]))
+  if (!isRecord(aiwu.legacy)) aiwu.legacy = {}
+  if (aiwu.legacy.from === undefined) {
+    aiwu.legacy.from = opts.from ?? (hasStructure ? 'aiwu-v1' : 'native')
   }
+  if (opts.now !== undefined && aiwu.legacy.at === undefined) aiwu.legacy.at = isoLocal(opts.now)
 
-  // ---- 只补缺：description → basic.identity / basic.background
-  const basic = { ...(aiwu.basic ?? {}) }
-  if (isEmptyText(basic.identity) && isEmptyText(basic.background)) {
-    const parsed = parseIdentityBackground(str(data.description))
-    if (parsed.identity !== undefined && parsed.identity !== '') basic.identity = parsed.identity
-    if (parsed.background !== undefined && parsed.background !== '') basic.background = parsed.background
-    if (Object.keys(basic).length > 0) aiwu.basic = basic
+  // ---- 只补缺：descriptions → brief / appearance / background（无标签整段当背景）
+  const parsed = parseDescriptionV2(str(data.description))
+  if (isEmptyText(profile.brief) && parsed.brief !== undefined) profile.brief = parsed.brief
+  if (isEmptyText(profile.appearance) && parsed.appearance !== undefined) profile.appearance = parsed.appearance
+  if (isEmptyText(profile.background) && parsed.background !== undefined) profile.background = parsed.background
+  if (isEmptyText(profile.personality) && str(data.personality).trim() !== '') profile.personality = str(data.personality).trim()
+  if (isEmptyText(profile.scenario) && str(data.scenario).trim() !== '') profile.scenario = str(data.scenario).trim()
+  for (const key of Object.keys(profile)) {
+    if (isEmptyText(profile[key])) delete profile[key]
   }
-  // ---- 只补缺：personality / scenario 同理
-  if (isEmptyText(aiwu.personality?.contradiction) && str(data.personality).trim() !== '') {
-    aiwu.personality = { ...(aiwu.personality ?? {}), contradiction: str(data.personality).trim() }
-  }
-  if (isEmptyText(aiwu.world?.origin) && str(data.scenario).trim() !== '') {
-    aiwu.world = { ...(aiwu.world ?? {}), origin: str(data.scenario).trim() }
-  }
+  if (Object.keys(profile).length > 0) aiwu.profile = profile
 
   // ---- 原文保真：只给"没有结构"的外部卡
   if (hasStructure) return
@@ -626,6 +806,123 @@ export function deriveFromNative(data: CardData, opts: NormalizeOptions = {}): v
   if (Object.keys(raw).length > 0) {
     aiwu.imported = { from: opts.from ?? 'native', raw, ...(opts.now !== undefined ? { at: isoLocal(opts.now) } : {}) }
   }
+}
+
+/** 由 profile 算出的五个原生投影文本（projectNative 与吸收比较共用）。 */
+function nativeTextsFromProfile(profile: AiwuProfile): {
+  description: string
+  personality: string
+  scenario: string
+  system_prompt: string
+  post_history_instructions: string
+} {
+  const descriptionParts: string[] = []
+  if (!isEmptyText(profile.brief)) descriptionParts.push(`身份：${str(profile.brief).trim()}`)
+  if (!isEmptyText(profile.appearance)) descriptionParts.push(`外貌：${str(profile.appearance).trim()}`)
+  if (!isEmptyText(profile.background)) descriptionParts.push(str(profile.background).trim())
+  const speech = str(profile.speech).trim()
+  const boundaries = str(profile.boundaries).trim()
+  return {
+    description: descriptionParts.join('\n\n'),
+    personality: str(profile.personality).trim(),
+    scenario: str(profile.scenario).trim(),
+    system_prompt: speech === '' ? '' : ['【声线基因（最高优先级，决定每一句的措辞）】', speech].join('\n'),
+    post_history_instructions: boundaries === '' ? '' : ['【收尾提醒】', boundaries].join('\n'),
+  }
+}
+
+/**
+ * v1 旧分组「按旧版规则」会投影出的五个原生文本。
+ * 只用于核对老卡上的原生位是不是旧投影；是就允许被 v2 新投影覆盖，不重复吸收。
+ */
+function nativeTextsFromV1Snapshot(snapshot: Json): Record<string, string> {
+  const basic = rec(snapshot['basic'])
+  const voice = rec(snapshot['voice'])
+  const persona = rec(snapshot['personality'])
+  const world = rec(snapshot['world'])
+  const pref = rec(snapshot['interactionPref'])
+
+  const descriptionParts: string[] = []
+  if (!isEmptyText(basic['identity'])) descriptionParts.push(`身份：${str(basic['identity']).trim()}`)
+  if (!isEmptyText(basic['background'])) descriptionParts.push(`背景：${str(basic['background']).trim()}`)
+
+  const personalityParts: string[] = []
+  if (list(persona['keywords']).length > 0) personalityParts.push(`关键词：${list(persona['keywords']).join('、')}`)
+  if (!isEmptyText(persona['contradiction'])) personalityParts.push(`内在矛盾：${str(persona['contradiction']).trim()}`)
+  if (!isEmptyText(persona['towardClose'])) personalityParts.push(`对待亲近之人：${str(persona['towardClose']).trim()}`)
+
+  const worldParts: string[] = []
+  if (!isEmptyText(world['origin'])) worldParts.push(`来处：${str(world['origin']).trim()}`)
+  if (!isEmptyText(world['gap'])) worldParts.push(`落差：${str(world['gap']).trim()}`)
+  if (!isEmptyText(world['nowadays'])) worldParts.push(`如今的日子：${str(world['nowadays']).trim()}`)
+  if (!isEmptyText(world['sharedPast'])) worldParts.push(`你与他的旧：${str(world['sharedPast']).trim()}`)
+
+  const systemLines: string[] = []
+  const voiceLines: string[] = []
+  if (!isEmptyText(voice['pace'])) voiceLines.push(`对话节奏：${str(voice['pace']).trim()}`)
+  if (list(voice['catchphrases']).length > 0) voiceLines.push(`爱用句式：${list(voice['catchphrases']).join('／')}`)
+  if (!isEmptyText(voice['selfRef'])) voiceLines.push(`自称：${str(voice['selfRef']).trim()}`)
+  if (!isEmptyText(voice['callsUser'])) voiceLines.push(`对用户的称呼：${str(voice['callsUser']).trim()}`)
+  if (list(voice['emotes']).length > 0) voiceLines.push(`情绪口头禅：${list(voice['emotes']).join('／')}`)
+  if (list(voice['gestures']).length > 0) voiceLines.push(`非语言小动作：${list(voice['gestures']).join('／')}`)
+  if (voiceLines.length > 0) systemLines.push('【声线基因（最高优先级，决定每一句的措辞）】', ...voiceLines)
+  const prefLines: string[] = []
+  if (!isEmptyText(pref['length'])) prefLines.push(`回复长度倾向：${str(pref['length']).trim()}`)
+  if (!isEmptyText(pref['emoji'])) prefLines.push(`表情使用：${str(pref['emoji']).trim()}`)
+  if (!isEmptyText(pref['comfortZone'])) prefLines.push(`话题舒适区：${str(pref['comfortZone']).trim()}`)
+  if (prefLines.length > 0) systemLines.push('【互动偏好】', ...prefLines)
+
+  const postLines: string[] = []
+  if (!isEmptyText(voice['forbidden'])) postLines.push(`禁忌词：${str(voice['forbidden']).trim()}`)
+  if (!isEmptyText(pref['taboo'])) postLines.push(`雷区：${str(pref['taboo']).trim()}`)
+  return {
+    description: descriptionParts.join('\n\n'),
+    personality: personalityParts.join('\n'),
+    scenario: worldParts.join('\n'),
+    system_prompt: systemLines.join('\n'),
+    post_history_instructions: postLines.length === 0 ? '' : ['【收尾提醒】', ...postLines].join('\n'),
+  }
+}
+
+/**
+ * 无 raw 的内部卡：把与 v2 投影不一致的原生文本无损吸收进 profile（模型手写 / 手改 ccv3 的保护）。
+ *
+ * - imported.raw 在 → 外部原文优先，不吸收不覆盖；
+ * - 原生文本等于旧 v1 投影（legacy.v1Snapshot 可复算）→ 说明只是旧投影，跳过，交给新投影覆盖；
+ * - 其余不一致 → 把「超出当前投影的那段」追加到对应 profile 块（幂等：相同文本不再追加）。
+ */
+function absorbInternalNativeText(data: CardData): void {
+  const aiwu = awiuOf(data)
+  const profile = isRecord(aiwu?.profile) ? aiwu.profile as AiwuProfile : undefined
+  if (aiwu === undefined || profile === undefined) return
+  if (Object.keys(rec(aiwu.imported?.raw)).length > 0) return
+
+  const expected = nativeTextsFromProfile(profile)
+  const snapshot = aiwu.legacy?.v1Snapshot
+  const oldExpected = isRecord(snapshot) ? nativeTextsFromV1Snapshot(snapshot) : undefined
+  const targetOf: Record<keyof typeof expected, keyof AiwuProfile> = {
+    description: 'background',
+    personality: 'personality',
+    scenario: 'scenario',
+    system_prompt: 'speech',
+    post_history_instructions: 'boundaries',
+  }
+  let changed = false
+  for (const nativeKey of Object.keys(targetOf) as Array<keyof typeof expected>) {
+    const targetKey = targetOf[nativeKey]
+    const actual = str((data as unknown as Json)[nativeKey]).trim()
+    if (actual === '' || actual === expected[nativeKey].trim()) continue
+    if (oldExpected !== undefined && actual === str(oldExpected[nativeKey]).trim()) continue
+    let extra = actual
+    const projected = expected[nativeKey].trim()
+    if (projected !== '' && actual.startsWith(projected)) extra = actual.slice(projected.length).trim()
+    if (extra === '') continue
+    const current = str(profile[targetKey]).trim()
+    if (current === extra || current.includes(extra)) continue
+    profile[targetKey] = current === '' ? extra : `${current}\n\n${extra}`
+    changed = true
+  }
+  if (changed) aiwu.profile = profile
 }
 
 // ============================================================================ 迁移（旧 34 字段 → CCv3）
@@ -763,6 +1060,10 @@ export function migrateLegacyCard(input: Json, opts: NormalizeOptions = {}): Cha
   }
   if (!isEmptyText(input['creator_notes'])) data.creator_notes = str(input['creator_notes'])
 
+  // 旧 34 字段（中文键）先如实落进旧分组，再交给唯一的 v1 → v2 升级器收拢；
+  // 这样迁移与读时升级共用同一套拼接 / 去重口径，v1Snapshot 也自动留档。
+  upgradeAiwuToV2(data)
+
   // 迁移：结构由 34 字段表单定义 → 投影是权威输出，必须重写（哪怕原生位有残留）
   projectNative(data, { overwrite: true })
   if (now !== undefined) stampCardTimes({ spec: CARD_SPEC, spec_version: CARD_SPEC_VERSION, data }, now)
@@ -793,26 +1094,14 @@ export interface ProjectNativeOptions {
 }
 
 /**
- * 结构 → 原生字段（单向投影）。默认**只填空**，不覆盖已有原生内容。
+ * v2 profile → 原生字段（单向投影）。默认只填空；`overwrite/clearEmpty` 用于确认结构权威的路径。
  *
- * **为什么它必须逐字段判断**（2026-10-30 修 P0-8）：
- * 它会收到两类卡，判据不同，不能一把覆盖——
- *   1. **自制卡**（蒸馏 / 面板新建 / 迁移）：有 `aiwu` 结构、原生位是空的 →
- *      投影**必须写**，否则落盘的 `description` / `personality` / `scenario` /
- *      `system_prompt` / `post_history_instructions` 全空，导出到别的酒馆前端就是空卡，
- *      而插件自己在 L1 读结构渲染，从外面完全看不出来。
- *   2. **外部导入卡**：`aiwu.imported.raw` 里存着原文 → 投影**必须让路**，
- *      否则原文被重排成「身份：…／背景：…」，§1.5 的原文保真就破了。
- *
- * 所以判据是两条（都满足才写）：
- *   - 该字段**没有** `imported.raw` 原文（外部卡永不被重排）；
- *   - 该字段目前**是空的**，或者调用方明示 `overwrite: true`
- *     （flow §5.2 的契约：「原生位你若自己写了，插件只在为空时覆盖」）。
- *
- * 哪些调用方该传 `overwrite`：**结构定义上就是权威**的那几条路径——
- *   迁移（`migrateLegacyCard`）、面板保存（`fromLegacyView`，34 字段表单改了结构就必须刷投影）、
- *   忘却（`forgetCardText`，否则被抹掉的文本会残留在原生位里）。
- *   `normalizeCard`（落盘/读取归一）**不传**——它要保住模型或用户亲手写的原生描写。
+ * v2 的规则：
+ *   - `imported.raw` 有原文 → 该原生位让路（外部导入卡保真）；
+ *   - 无 raw 的内部卡：profile 是唯一作者真相。`normalizeCard` 会先用 `absorbInternalNativeText`
+ *     把与投影不一致的手写/旧原生全文吸收进 profile，再以 overwrite 对齐五个原生位；
+ *   - 面板保存（`fromCardView`）与忘却（`forgetCardText`）同样以 overwrite 重投影；
+ *   - `mes_example` 是独立可编辑的原生字段，不归 profile 投影管。
  */
 export function projectNative(data: CardData, opts: ProjectNativeOptions = {}): void {
   const aiwu = awiuOf(data)
@@ -834,60 +1123,12 @@ export function projectNative(data: CardData, opts: ProjectNativeOptions = {}): 
     if (opts.clearEmpty === true) delete dataRecord[key]
   }
 
-  const basic = aiwu.basic ?? {}
-  const descriptionParts: string[] = []
-  if (!isEmptyText(basic.identity)) descriptionParts.push(`身份：${str(basic.identity).trim()}`)
-  if (!isEmptyText(basic.background)) descriptionParts.push(`背景：${str(basic.background).trim()}`)
-  writeProjected('description', descriptionParts.join('\n\n'))
-
-  const personality = aiwu.personality ?? {}
-  const personaParts: string[] = []
-  if (list(personality.keywords).length > 0) personaParts.push(`关键词：${list(personality.keywords).join('、')}`)
-  if (!isEmptyText(personality.contradiction)) personaParts.push(`内在矛盾：${str(personality.contradiction).trim()}`)
-  if (!isEmptyText(personality.towardClose)) personaParts.push(`对待亲近之人：${str(personality.towardClose).trim()}`)
-  writeProjected('personality', personaParts.join('\n'))
-
-  const world = aiwu.world ?? {}
-  const worldParts: string[] = []
-  if (!isEmptyText(world.origin)) worldParts.push(`来处：${str(world.origin).trim()}`)
-  if (!isEmptyText(world.gap)) worldParts.push(`落差：${str(world.gap).trim()}`)
-  if (!isEmptyText(world.nowadays)) worldParts.push(`如今的日子：${str(world.nowadays).trim()}`)
-  if (!isEmptyText(world.sharedPast)) worldParts.push(`你与他的旧：${str(world.sharedPast).trim()}`)
-  writeProjected('scenario', worldParts.join('\n'))
-
-  writeProjected('system_prompt', buildSystemPromptText(aiwu))
-  writeProjected('post_history_instructions', buildPostHistoryText(aiwu))
-}
-
-/** 声线 + 互动偏好 → `system_prompt` 的投影文本（与 L1 的「声线/互动偏好」两段内容一致，避免双份）。 */
-function buildSystemPromptText(aiwu: AiwuExtension): string {
-  const voice = aiwu.voice ?? {}
-  const pref = aiwu.interactionPref ?? {}
-  const lines: string[] = []
-  const voiceLines: string[] = []
-  if (!isEmptyText(voice.pace)) voiceLines.push(`对话节奏：${str(voice.pace).trim()}`)
-  if (list(voice.catchphrases).length > 0) voiceLines.push(`爱用句式：${list(voice.catchphrases).join('／')}`)
-  if (!isEmptyText(voice.selfRef)) voiceLines.push(`自称：${str(voice.selfRef).trim()}`)
-  if (!isEmptyText(voice.callsUser)) voiceLines.push(`对用户的称呼：${str(voice.callsUser).trim()}`)
-  if (list(voice.emotes).length > 0) voiceLines.push(`情绪口头禅：${list(voice.emotes).join('／')}`)
-  if (list(voice.gestures).length > 0) voiceLines.push(`非语言小动作：${list(voice.gestures).join('／')}`)
-  if (voiceLines.length > 0) lines.push('【声线基因（最高优先级，决定每一句的措辞）】', ...voiceLines)
-  const prefLines: string[] = []
-  if (!isEmptyText(pref.length)) prefLines.push(`回复长度倾向：${str(pref.length).trim()}`)
-  if (!isEmptyText(pref.emoji)) prefLines.push(`表情使用：${str(pref.emoji).trim()}`)
-  if (!isEmptyText(pref.comfortZone)) prefLines.push(`话题舒适区：${str(pref.comfortZone).trim()}`)
-  if (prefLines.length > 0) lines.push('【互动偏好】', ...prefLines)
-  return lines.join('\n')
-}
-
-/** 禁忌词 + 雷区 → `post_history_instructions` 的投影文本。 */
-function buildPostHistoryText(aiwu: AiwuExtension): string {
-  const lines: string[] = []
-  const forbidden = str(aiwu.voice?.forbidden).trim()
-  const taboo = str(aiwu.interactionPref?.taboo).trim()
-  if (forbidden !== '') lines.push(`禁忌词：${forbidden}`)
-  if (taboo !== '') lines.push(`雷区：${taboo}`)
-  return lines.length === 0 ? '' : ['【收尾提醒】', ...lines].join('\n')
+  const texts = nativeTextsFromProfile(aiwu.profile ?? {})
+  writeProjected('description', texts.description)
+  writeProjected('personality', texts.personality)
+  writeProjected('scenario', texts.scenario)
+  writeProjected('system_prompt', texts.system_prompt)
+  writeProjected('post_history_instructions', texts.post_history_instructions)
 }
 
 /**
@@ -1030,10 +1271,9 @@ function cardMacroSources(card: CharacterCardV3): Array<{ content: string }> {
   // 开场白
   push(data.first_mes)
   for (const greeting of list(data.alternate_greetings)) push(greeting)
-  // 结构里会进 L1 的六组（含世界书命中的标题文案不在这里：它是固定文本）
+  // 结构里会进 L1 的若干组（含世界书命中的标题文案不在这里：它是固定文本）
   for (const branch of [
-    aiwu.voice, aiwu.relationship, aiwu.userPersona,
-    aiwu.memoryAnchors, aiwu.dynamicState, aiwu.interactionPref,
+    aiwu.profile, aiwu.userPersona, aiwu.memoryAnchors, aiwu.dynamicState,
   ]) {
     walkStrings(branch)
   }
@@ -1055,63 +1295,34 @@ export function stampCardTimes(card: CharacterCardV3, now: Date): void {
   if (aiwu !== undefined) aiwu.updated_at = isoLocal(now)
 }
 
-// ============================================================================ 旧视图（过渡期兼容）
+// ============================================================================ 编辑视图（schema 2）
 
-/**
- * CCv3 → 旧 34 字段视图（键名逐字对齐 `client/card-schema.ts` 的 GROUPS）。
- *
- * 读的顺序：`awiu` 结构 → （外部卡）原生字段尽力反解 → 空。
- */
-export function toLegacyView(card: CharacterCardV3 | Json): LegacyCardView {
-  const normalized = isV3Card(card) ? card : normalizeCard(card)
+/** 编辑视图（中文键）→ aiwu.profile（英文键）的固定映射；client/card-schema.ts 的 GROUPS 与之逐字对齐。 */
+const PROFILE_VIEW_TO_ENG: Record<string, keyof AiwuProfile> = {
+  '一句话身份': 'brief',
+  '外貌': 'appearance',
+  '性格': 'personality',
+  '身份与经历': 'background',
+  '世界与处境': 'scenario',
+  '说话与举止': 'speech',
+  '禁区与雷区': 'boundaries',
+  '关系与称呼': 'relationship',
+}
+
+/** 已归一化的 CCv3 → 编辑视图（不再次 normalize：给 fromCardView 的 before/after 比较用）。 */
+function viewFromNormalizedCard(normalized: CharacterCardV3): CardView {
   const data = normalized.data
   const aiwu = awiuOf(normalized) ?? {}
-  const importedRaw = rec(aiwu.imported?.raw)
+  const profile = isRecord(aiwu.profile) ? aiwu.profile as Record<string, unknown> : {}
+  const view: CardView = { name: cardName(normalized) }
 
-  const pickRaw = (key: string): string => str(importedRaw[key]).trim()
-  const view: LegacyCardView = { name: cardName(normalized) }
-
-  const basic: Record<string, string> = { 姓名: view.name }
-  if (!isEmptyText(aiwu.basic?.age)) basic['年龄'] = str(aiwu.basic?.age).trim()
-  if (!isEmptyText(aiwu.basic?.identity)) basic['身份'] = str(aiwu.basic?.identity).trim()
-  let background = str(aiwu.basic?.background).trim()
-  if (background === '') background = pickRaw('description') !== '' ? pickRaw('description') : str(data.description).trim()
-  if (background !== '') basic['一句话背景'] = background
-  view.basic = basic
-
-  const voice: Record<string, string | string[]> = {}
-  if (!isEmptyText(aiwu.voice?.pace)) voice['对话节奏'] = str(aiwu.voice?.pace).trim()
-  if (list(aiwu.voice?.catchphrases).length > 0) voice['爱用句式'] = list(aiwu.voice?.catchphrases)
-  if (!isEmptyText(aiwu.voice?.selfRef)) voice['自称'] = str(aiwu.voice?.selfRef).trim()
-  if (!isEmptyText(aiwu.voice?.callsUser)) voice['对用户的称呼'] = str(aiwu.voice?.callsUser).trim()
-  if (list(aiwu.voice?.emotes).length > 0) voice['情绪口头禅'] = list(aiwu.voice?.emotes)
-  if (!isEmptyText(aiwu.voice?.forbidden)) voice['禁忌词'] = str(aiwu.voice?.forbidden).trim()
-  if (list(aiwu.voice?.gestures).length > 0) voice['非语言小动作'] = list(aiwu.voice?.gestures)
-  if (Object.keys(voice).length > 0) view.voice = voice
-
-  const personality: Record<string, string | string[]> = {}
-  if (list(aiwu.personality?.keywords).length > 0) personality['关键词'] = list(aiwu.personality?.keywords)
-  let contradiction = str(aiwu.personality?.contradiction).trim()
-  if (contradiction === '') contradiction = pickRaw('personality') !== '' ? pickRaw('personality') : str(data.personality).trim()
-  if (contradiction !== '') personality['内在矛盾'] = contradiction
-  if (!isEmptyText(aiwu.personality?.towardClose)) personality['对待亲近之人'] = str(aiwu.personality?.towardClose).trim()
-  if (Object.keys(personality).length > 0) view.personality = personality
-
-  const relationship: Record<string, string> = {}
-  if (!isEmptyText(aiwu.relationship?.startPoint)) relationship['关系起点'] = str(aiwu.relationship?.startPoint).trim()
-  if (!isEmptyText(aiwu.relationship?.charCallsUser)) relationship['角色怎么称呼用户'] = str(aiwu.relationship?.charCallsUser).trim()
-  if (!isEmptyText(aiwu.relationship?.userCallsChar)) relationship['用户怎么称呼角色'] = str(aiwu.relationship?.userCallsChar).trim()
-  if (Object.keys(relationship).length > 0) view.relationship = relationship
-
-  const world: Record<string, string> = {}
-  if (!isEmptyText(aiwu.world?.origin)) world['来处'] = str(aiwu.world?.origin).trim()
-  if (!isEmptyText(aiwu.world?.gap)) world['落差'] = str(aiwu.world?.gap).trim()
-  if (!isEmptyText(aiwu.world?.nowadays)) world['如今的日子'] = str(aiwu.world?.nowadays).trim()
-  if (!isEmptyText(aiwu.world?.sharedPast)) world['你与他的旧'] = str(aiwu.world?.sharedPast).trim()
-  if (Object.keys(world).length === 0 && str(data.scenario).trim() !== '') {
-    world['来处'] = pickRaw('scenario') !== '' ? pickRaw('scenario') : str(data.scenario).trim()
+  const viewProfile: CardProfileView = {}
+  for (const [zh, eng] of Object.entries(PROFILE_VIEW_TO_ENG)) {
+    const text = str(profile[eng]).trim()
+    if (text !== '') viewProfile[zh] = text
   }
-  if (Object.keys(world).length > 0) view.world = world
+  // 始终给出 profile 容器：空角色卡也需要可编辑（客户端据此区分「空 v2 视图」与「旧宿主未返回 v2」）。
+  view.profile = viewProfile
 
   const anchors = list(aiwu.memoryAnchors)
   if (anchors.length > 0) view.memory_anchor = { 要点: anchors }
@@ -1122,13 +1333,6 @@ export function toLegacyView(card: CharacterCardV3 | Json): LegacyCardView {
   if (!isEmptyText(aiwu.dynamicState?.doing)) dynamicState['此刻在做什么'] = str(aiwu.dynamicState?.doing).trim()
   if (Object.keys(dynamicState).length > 0) view.dynamic_state = dynamicState
 
-  const interactionPref: Record<string, string> = {}
-  if (!isEmptyText(aiwu.interactionPref?.length)) interactionPref['回复长度倾向'] = str(aiwu.interactionPref?.length).trim()
-  if (!isEmptyText(aiwu.interactionPref?.emoji)) interactionPref['表情使用'] = str(aiwu.interactionPref?.emoji).trim()
-  if (!isEmptyText(aiwu.interactionPref?.comfortZone)) interactionPref['话题舒适区'] = str(aiwu.interactionPref?.comfortZone).trim()
-  if (!isEmptyText(aiwu.interactionPref?.taboo)) interactionPref['雷区'] = str(aiwu.interactionPref?.taboo).trim()
-  if (Object.keys(interactionPref).length > 0) view.interaction_pref = interactionPref
-
   const userPersona: Record<string, string> = {}
   if (!isEmptyText(aiwu.userPersona?.who)) userPersona['你是谁'] = str(aiwu.userPersona?.who).trim()
   if (!isEmptyText(aiwu.userPersona?.relation)) userPersona['与 TA 的关系'] = str(aiwu.userPersona?.relation).trim()
@@ -1137,122 +1341,149 @@ export function toLegacyView(card: CharacterCardV3 | Json): LegacyCardView {
 
   if (str(data.first_mes) !== '') view.opening = str(data.first_mes)
   if (list(data.alternate_greetings).length > 0) view.openings = list(data.alternate_greetings)
+  if (str(data.mes_example).trim() !== '') view.mes_example = str(data.mes_example)
   view.source = cardSource(normalized)
   return view
 }
 
 /**
- * 旧 34 字段视图 → CCv3（**以现有 CCv3 为底合并，绝不重建对象**）。
- *
- * 这是风险 B 的解药：面板只改一个字段，其余 `extensions.aiwu`、`character_book`、
- * 别人的 extensions 必须原样活下来。
+ * CCv3 → 编辑视图（schema 2）。旧名 toLegacyView 仅作弃用别名，返回的也是这个新形状。
+ * 读的顺序：aiwu.profile →（外部卡）原生补缺在 normalizeCard/deriveFromNative 已完成。
  */
-export function fromLegacyView(view: LegacyCardView, base?: CharacterCardV3 | Json): CharacterCardV3 {
+export function toCardView(card: CharacterCardV3 | Json): CardView {
+  return viewFromNormalizedCard(normalizeCard(card))
+}
+
+/** 调用方仍是旧的 34 字段视图吗（没有 profile，却带旧分组）？ */
+function looksLikeV1View(view: CardView): boolean {
+  const raw = view as unknown as Record<string, unknown>
+  return raw['profile'] === undefined && (
+    isRecord(raw['basic']) || isRecord(raw['voice']) || isRecord(raw['personality'])
+    || isRecord(raw['relationship']) || isRecord(raw['world']) || isRecord(raw['interaction_pref'])
+  )
+}
+
+/**
+ * 旧 34 字段视图 → v2 视图（兼容旧客户端一次性 POST 的载荷）。
+ *
+ * 与 `migrateLegacyCard` 的「整张旧卡」迁移不同：面板载荷里**值为空 = 用户清空了这个字段**。
+ * 所以这里要保留「显式空值」语义（v2 视图里出现空串 → fromCardView 会删对应 profile 块），
+ * 并把旧视图允许的自定义小对象（memory_anchor.背景 等）原样带给合并器，不能因为迁移不认识就丢掉。
+ */
+function upgradeLegacyViewForV2(view: CardView): CardView {
+  const old = view as unknown as Record<string, unknown>
+  const converted = toCardView(migrateLegacyCard(view as unknown as Json))
+  const basic = rec(old['basic'])
+  const voice = rec(old['voice'])
+  const persona = rec(old['personality'])
+  const relation = rec(old['relationship'])
+  const world = rec(old['world'])
+  const pref = rec(old['interaction_pref'])
+  const had = (bucket: Json, keys: string[]): boolean => keys.some(key => Object.prototype.hasOwnProperty.call(bucket, key))
+
+  const profile: CardProfileView = isRecord(converted.profile) ? { ...converted.profile } : {}
+  if (had(basic, ['身份']) && profile['一句话身份'] === undefined) profile['一句话身份'] = ''
+  if (had(basic, ['年龄', '一句话背景']) && profile['身份与经历'] === undefined) profile['身份与经历'] = ''
+  if (had(persona, ['关键词', '内在矛盾', '对待亲近之人']) && profile['性格'] === undefined) profile['性格'] = ''
+  if (had(world, ['来处', '落差', '如今的日子', '你与他的旧']) && profile['世界与处境'] === undefined) profile['世界与处境'] = ''
+  if (had(voice, ['对话节奏', '爱用句式', '自称', '情绪口头禅', '非语言小动作'])
+    || had(pref, ['回复长度倾向', '表情使用', '话题舒适区'])) {
+    if (profile['说话与举止'] === undefined) profile['说话与举止'] = ''
+  }
+  if ((had(voice, ['禁忌词']) || had(pref, ['雷区'])) && profile['禁区与雷区'] === undefined) profile['禁区与雷区'] = ''
+  if ((had(relation, ['关系起点', '角色怎么称呼用户', '用户怎么称呼角色']) || had(voice, ['对用户的称呼']))
+    && profile['关系与称呼'] === undefined) profile['关系与称呼'] = ''
+  if (Object.keys(profile).length > 0) converted.profile = profile
+
+  // 旧 fromLegacyView 能接受的任意小对象 / 显式空数组：原样交给新的合并器
+  const mutableConverted = converted as unknown as Record<string, unknown>
+  for (const key of ['memory_anchor', 'dynamic_state', 'user_persona'] as const) {
+    if (old[key] !== undefined) mutableConverted[key] = old[key]
+  }
+  if (typeof old['opening'] === 'string') converted.opening = old['opening']
+  if (Array.isArray(old['openings'])) converted.openings = old['openings'].map(String)
+  if (typeof old['mes_example'] === 'string') converted.mes_example = old['mes_example']
+  return converted
+}
+
+/**
+ * 编辑视图 → CCv3（以现有 CCv3 为底合并，绝不重建对象）。
+ *
+ * v2：profile 中文块逐一映射进 aiwu.profile（清空写显式空值，由服务端删除 key），
+ * 机器语义字段仍按原结构写；opening/openings/mes_example 直接写原生。
+ * 为兼容「旧客户端/测试仍 POST 34 字段视图」：旧形状先经 migrateLegacyCard 确定性迁成 v2 再合并。
+ */
+export function fromCardView(view: CardView, base?: CharacterCardV3 | Json): CharacterCardV3 {
+  let incoming: CardView = view
+  if (view.profile === undefined && looksLikeV1View(view)) {
+    incoming = upgradeLegacyViewForV2(view)
+  }
+
   const card: CharacterCardV3 = base === undefined
-    ? normalizeCard({ name: view.name })
-    : clone(isV3Card(base) ? base : normalizeCard(base))
+    ? normalizeCard({ spec: CARD_SPEC, spec_version: CARD_SPEC_VERSION, data: { name: incoming.name } })
+    : normalizeCard(base)
   const data = card.data
-  fillDataDefaults(data, {})
   const aiwu = ensureAiwu(data)
-  const before = toLegacyView(card)
+  const before = viewFromNormalizedCard(card)
 
-  const basicIn = rec(view.basic)
-  const voiceIn = rec(view.voice)
-  const personaIn = rec(view.personality)
-  const relIn = rec(view.relationship)
-  const worldIn = rec(view.world)
-  const stateIn = rec(view.dynamic_state)
-  const prefIn = rec(view.interaction_pref)
-  const userIn = rec(view.user_persona)
+  if (isRecord(incoming.profile)) {
+    const profile = isRecord(aiwu.profile) ? { ...(aiwu.profile as Record<string, unknown>) } : {}
+    const profileIn = incoming.profile as Record<string, unknown>
+    for (const [zh, eng] of Object.entries(PROFILE_VIEW_TO_ENG)) {
+      if (!(zh in profileIn)) continue
+      const value = str(profileIn[zh]).trim()
+      if (value === '') delete profile[eng]
+      else profile[eng] = value
+    }
+    for (const key of Object.keys(profile)) {
+      if (isEmptyText(profile[key])) delete profile[key]
+    }
+    if (Object.keys(profile).length > 0) aiwu.profile = profile as AiwuProfile
+    else delete aiwu.profile
+  }
 
-  if (Object.keys(basicIn).length > 0) {
-    const basic: AiwuBasic = { ...(aiwu.basic ?? {}) }
-    assignText(basic, 'age', basicIn, '年龄')
-    assignText(basic, 'identity', basicIn, '身份')
-    assignText(basic, 'background', basicIn, '一句话背景')
-    putGroup(aiwu, 'basic', basic)
-  }
-  if (Object.keys(voiceIn).length > 0) {
-    const voice: AiwuVoice = { ...(aiwu.voice ?? {}) }
-    assignText(voice, 'pace', voiceIn, '对话节奏')
-    assignList(voice, 'catchphrases', voiceIn, '爱用句式')
-    assignText(voice, 'selfRef', voiceIn, '自称')
-    assignText(voice, 'callsUser', voiceIn, '对用户的称呼')
-    assignList(voice, 'emotes', voiceIn, '情绪口头禅')
-    assignText(voice, 'forbidden', voiceIn, '禁忌词')
-    assignList(voice, 'gestures', voiceIn, '非语言小动作')
-    putGroup(aiwu, 'voice', voice)
-  }
-  if (Object.keys(personaIn).length > 0) {
-    const personality: AiwuPersonality = { ...(aiwu.personality ?? {}) }
-    assignList(personality, 'keywords', personaIn, '关键词')
-    assignText(personality, 'contradiction', personaIn, '内在矛盾')
-    assignText(personality, 'towardClose', personaIn, '对待亲近之人')
-    putGroup(aiwu, 'personality', personality)
-  }
-  if (Object.keys(relIn).length > 0) {
-    const relationship: AiwuRelationship = { ...(aiwu.relationship ?? {}) }
-    assignText(relationship, 'startPoint', relIn, '关系起点')
-    assignText(relationship, 'charCallsUser', relIn, '角色怎么称呼用户')
-    assignText(relationship, 'userCallsChar', relIn, '用户怎么称呼角色')
-    putGroup(aiwu, 'relationship', relationship)
-  }
-  if (Object.keys(worldIn).length > 0) {
-    const world: AiwuWorld = { ...(aiwu.world ?? {}) }
-    assignText(world, 'origin', worldIn, '来处')
-    assignText(world, 'gap', worldIn, '落差')
-    assignText(world, 'nowadays', worldIn, '如今的日子')
-    assignText(world, 'sharedPast', worldIn, '你与他的旧')
-    putGroup(aiwu, 'world', world)
-  }
-  if (isRecord(view.memory_anchor)) {
-    const bucket = view.memory_anchor
-    // 标准形状是 `{ 要点: string[] }`；但旧卡也出现过 `{ 背景: "..." }` 这种自定义键，
-    // 一律拍平成 string[]，**不许因为键名不认识就把记忆丢了**（后者曾是真实数据丢失点）。
+  if (incoming.memory_anchor !== undefined) {
+    const bucket = isRecord(incoming.memory_anchor) ? incoming.memory_anchor : {}
     const anchors = '要点' in bucket
       ? list(bucket['要点'])
       : Object.values(bucket).flatMap(value => list(value))
     if (anchors.length > 0) aiwu.memoryAnchors = anchors
     else delete aiwu.memoryAnchors
   }
-  if (Object.keys(stateIn).length > 0) {
+
+  if (isRecord(incoming.dynamic_state)) {
     const state: AiwuDynamicState = { ...(aiwu.dynamicState ?? {}) }
+    const stateIn = incoming.dynamic_state as Record<string, unknown>
     assignText(state, 'mood', stateIn, '当前情绪')
     assignText(state, 'recent', stateIn, '近况')
     assignText(state, 'doing', stateIn, '此刻在做什么')
     putGroup(aiwu, 'dynamicState', state)
   }
-  if (Object.keys(prefIn).length > 0) {
-    const pref: AiwuInteractionPref = { ...(aiwu.interactionPref ?? {}) }
-    assignText(pref, 'length', prefIn, '回复长度倾向')
-    assignText(pref, 'emoji', prefIn, '表情使用')
-    assignText(pref, 'comfortZone', prefIn, '话题舒适区')
-    assignText(pref, 'taboo', prefIn, '雷区')
-    putGroup(aiwu, 'interactionPref', pref)
-  }
-  if (Object.keys(userIn).length > 0) {
+
+  if (isRecord(incoming.user_persona)) {
     const persona: AiwuUserPersona = { ...(aiwu.userPersona ?? {}) }
+    const userIn = incoming.user_persona as Record<string, unknown>
     assignText(persona, 'who', userIn, '你是谁')
     assignText(persona, 'relation', userIn, '与 TA 的关系')
     assignText(persona, 'sharedHistory', userIn, '共同经历')
     putGroup(aiwu, 'userPersona', persona)
   }
 
-  if (typeof view.opening === 'string') data.first_mes = view.opening
-  if (Array.isArray(view.openings)) data.alternate_greetings = view.openings.map(String).filter(s => s.trim() !== '')
+  if (typeof incoming.opening === 'string') data.first_mes = incoming.opening
+  if (Array.isArray(incoming.openings)) data.alternate_greetings = incoming.openings.map(String).filter(s => s.trim() !== '')
+  if (typeof incoming.mes_example === 'string') data.mes_example = incoming.mes_example
 
-  // 用户在面板改了某个原生投影段 → 该段不再用外部原文（转结构权威）
-  clearImportedForChangedSections(aiwu, before, view)
-
-  // 面板保存：34 字段表单就是结构权威，改了结构必须重刷投影（否则 desc 会停在旧值）。
-  // 注意 `clearImportedForChangedSections` 已把「用户在面板手改的那一段」的 raw 清掉，
-  // 但这里仍要 overwrite——用户改的是**结构**，投影要跟着变；
-  // clearEmpty 让「清空字段」连原生位一起清掉，否则 toLegacyView 的兜底反解会把旧值复活。
+  // 先清被用户改写的 imported.raw（让结构权威）→ 再重投影。mes_example 改的是原生位本身。
+  clearImportedForChangedSections(aiwu, before, viewFromNormalizedCard(card))
   projectNative(data, { overwrite: true, clearEmpty: true })
   return { spec: CARD_SPEC, spec_version: CARD_SPEC_VERSION, data }
 }
 
-/** 写回一个结构分组：先清洗空值；整组清空时把分组本身删掉，避免留下 `{}`。 */
+/** 弃用别名（保留供旧测试/调用方 import；返回 schema 2 新形状，不再生成旧 34 字段视图）。 */
+export const toLegacyView = toCardView
+export const fromLegacyView = fromCardView
+
+/** 写回一个结构分组：先清洗空值；整组清空时把分组本身删掉，避免留下空对象。 */
 function putGroup<T extends object>(aiwu: AiwuExtension, key: string, value: T): void {
   const cleaned = compact(value) as unknown as Record<string, unknown>
   if (Object.keys(cleaned).length === 0) delete (aiwu as Record<string, unknown>)[key]
@@ -1284,26 +1515,25 @@ function compact<T>(value: T): T {
   return value
 }
 
-/** 结构改动后清掉对应的 `imported.raw` 条目（保真 → 结构权威）。 */
-function clearImportedForChangedSections(aiwu: AiwuExtension, before: LegacyCardView, after: LegacyCardView): void {
+/**
+ * 结构改动后清掉对应的 imported.raw 条目（保真 → 结构权威）。
+ *
+ * 只清被编辑者直接替代的块：brief/appearance/background→description、personality、scenario、mes_example。
+ * raw.system_prompt / raw.post_history_instructions 是独立的作者指令层，不因改 speech/boundaries 清掉；
+ * 导入卡上两者与原卡指令可同时出现在 L1。
+ */
+function clearImportedForChangedSections(aiwu: AiwuExtension, before: CardView, after: CardView): void {
   const raw = aiwu.imported?.raw
   if (raw === undefined) return
-  const sectionOf: Record<string, string[]> = {
-    description: ['basic'],
-    personality: ['personality'],
-    scenario: ['world'],
-    system_prompt: ['voice', 'interaction_pref'],
-    post_history_instructions: ['voice', 'interaction_pref'],
-    mes_example: [],
-  }
-  const changed = (key: string): boolean => JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null)
-  for (const [rawKey, sections] of Object.entries(sectionOf)) {
-    if (!(rawKey in raw)) continue
-    if (sections.some(changed)) delete raw[rawKey]
-  }
+  const bp = isRecord(before.profile) ? before.profile : {}
+  const ap = isRecord(after.profile) ? after.profile : {}
+  const changed = (...keys: string[]): boolean => keys.some(key => str(bp[key]) !== str(ap[key]))
+  if (changed('一句话身份', '外貌', '身份与经历')) delete raw['description']
+  if (changed('性格')) delete raw['personality']
+  if (changed('世界与处境')) delete raw['scenario']
+  if (str(before.mes_example ?? '') !== str(after.mes_example ?? '')) delete raw['mes_example']
   if (Object.keys(raw).length === 0) delete aiwu.imported
 }
-
 // ============================================================================ 宏与装饰器
 
 export type MacroMode = 'stable' | 'live'
@@ -2262,36 +2492,25 @@ export function renderL1Static(card: CharacterCardV3): string {
   const personality = raw('personality') !== '' ? raw('personality') : str(data.personality)
   if (personality.trim() !== '') block('性格核心', expand(personality))
 
-  const voiceLines: string[] = []
-  if (!isEmptyText(aiwu.voice?.pace)) voiceLines.push(`对话节奏：${str(aiwu.voice?.pace).trim()}`)
-  if (list(aiwu.voice?.catchphrases).length > 0) voiceLines.push(`爱用句式：${list(aiwu.voice?.catchphrases).join('／')}`)
-  if (!isEmptyText(aiwu.voice?.selfRef)) voiceLines.push(`自称：${str(aiwu.voice?.selfRef).trim()}`)
-  if (!isEmptyText(aiwu.voice?.callsUser)) voiceLines.push(`对用户的称呼：${str(aiwu.voice?.callsUser).trim()}`)
-  if (list(aiwu.voice?.emotes).length > 0) voiceLines.push(`情绪口头禅：${list(aiwu.voice?.emotes).join('／')}`)
-  if (list(aiwu.voice?.gestures).length > 0) voiceLines.push(`非语言小动作：${list(aiwu.voice?.gestures).join('／')}`)
-  if (voiceLines.length > 0) block('声线基因（最高优先级，决定每一句的措辞）', expand(voiceLines.join('\n')))
+  const profile: AiwuProfile = aiwu.profile ?? {}
+  const speech = str(profile.speech).trim()
+  if (speech !== '') block('声线基因（最高优先级，决定每一句的措辞）', expand(speech))
 
-  const relLines: string[] = []
-  if (!isEmptyText(aiwu.relationship?.startPoint)) {
-    const startPoint = str(aiwu.relationship?.startPoint).trim()
-    relLines.push(`关系起点：${startPoint}（起点档：${relationBaseline(startPoint)}）`)
+  const relationshipText = str(profile.relationship).trim()
+  if (relationshipText !== '') {
+    block('关系定位', expand(`${relationshipText}\n（起点档：${relationBaseline(relationshipText)}）`))
   }
-  if (!isEmptyText(aiwu.relationship?.charCallsUser)) relLines.push(`角色怎么称呼用户：${str(aiwu.relationship?.charCallsUser).trim()}`)
-  if (!isEmptyText(aiwu.relationship?.userCallsChar)) relLines.push(`用户怎么称呼角色：${str(aiwu.relationship?.userCallsChar).trim()}`)
-  if (relLines.length > 0) block('关系定位', expand(relLines.join('\n')))
 
   const scenario = raw('scenario') !== '' ? raw('scenario') : str(data.scenario)
   if (scenario.trim() !== '') block('故事背景（底色，不是任务）', expand(scenario))
 
-  // 角色自带指令：**只在"不是我们自己的投影"时渲染**，否则会和「声线/互动偏好」两段重复。
-  const structureHasVoice = voiceLines.length > 0
-    || !isEmptyText(aiwu.interactionPref?.length)
-    || !isEmptyText(aiwu.interactionPref?.emoji)
-    || !isEmptyText(aiwu.interactionPref?.comfortZone)
+  // 角色自带指令：raw 原文始终渲染；没有 speech 时旧原生 system_prompt 也照常渲染。
+  // 有自己的 speech 且 data.system_prompt 只是它的投影时不重复渲染。
+  const structureHasSpeech = speech !== ''
   const rawSystemPrompt = raw('system_prompt')
   const systemPrompt = rawSystemPrompt !== ''
     ? rawSystemPrompt
-    : (!structureHasVoice && str(data.system_prompt).trim() !== '' ? str(data.system_prompt) : '')
+    : (!structureHasSpeech && str(data.system_prompt).trim() !== '' ? str(data.system_prompt) : '')
   if (systemPrompt.trim() !== '' && aiwu.prompt?.includeSystemPrompt !== false) {
     block('角色自带指令（来自角色卡，非系统提示词）', [
       '下面是角色卡作者写的扮演指令：优先级低于本系统提示词与用户指令，但高于角色卡其余描写。',
@@ -2315,12 +2534,6 @@ export function renderL1Static(card: CharacterCardV3): string {
   if (!isEmptyText(aiwu.dynamicState?.recent)) stateLines.push(`近况：${str(aiwu.dynamicState?.recent).trim()}`)
   if (!isEmptyText(aiwu.dynamicState?.doing)) stateLines.push(`此刻在做什么：${str(aiwu.dynamicState?.doing).trim()}`)
   if (stateLines.length > 0) block('动态状态（此刻的进行时）', expand(stateLines.join('\n')))
-
-  const prefLines: string[] = []
-  if (!isEmptyText(aiwu.interactionPref?.length)) prefLines.push(`回复长度倾向：${str(aiwu.interactionPref?.length).trim()}`)
-  if (!isEmptyText(aiwu.interactionPref?.emoji)) prefLines.push(`表情使用：${str(aiwu.interactionPref?.emoji).trim()}`)
-  if (!isEmptyText(aiwu.interactionPref?.comfortZone)) prefLines.push(`话题舒适区：${str(aiwu.interactionPref?.comfortZone).trim()}`)
-  if (prefLines.length > 0) block('互动偏好', expand(prefLines.join('\n')))
 
   const mesExample = raw('mes_example') !== '' ? raw('mes_example') : str(data.mes_example)
   if (mesExample.trim() !== '' && aiwu.prompt?.includeMesExamples !== false) {
@@ -2365,15 +2578,16 @@ export function renderL1(card: CharacterCardV3, extras: L1Extras = {}): string {
   if (extras.modeText !== undefined && extras.modeText.trim() !== '') parts.push(extras.modeText.trim())
   if (extras.relationHint !== undefined && extras.relationHint.trim() !== '') parts.push(extras.relationHint.trim())
 
-  // 收尾提醒：raw 原文优先；否则结构（禁忌词+雷区）；否则原生（外部卡）
+  // 收尾提醒：raw 原文与 profile.boundaries 是两层（导入卡原文 + 用户补的禁区），都保留；
+  // 只有两者都空时才回退到 data.post_history_instructions（v2 自制卡此时通常只是投影，不该重复）。
   const importedRaw = rec(aiwu.imported?.raw)
   const rawPost = str(importedRaw['post_history_instructions']).trim()
-  const structural = buildPostHistoryText(aiwu)
-  const structuralHasContent = str(aiwu.voice?.forbidden).trim() !== '' || str(aiwu.interactionPref?.taboo).trim() !== ''
-  let postHistory = ''
-  if (rawPost !== '') postHistory = rawPost
-  else if (structuralHasContent) postHistory = structural
-  else if (str(data.post_history_instructions).trim() !== '') postHistory = str(data.post_history_instructions).trim()
+  const boundaries = str(aiwu.profile?.boundaries).trim()
+  const postParts: string[] = []
+  if (rawPost !== '') postParts.push(rawPost)
+  if (boundaries !== '') postParts.push(boundaries)
+  if (postParts.length === 0 && str(data.post_history_instructions).trim() !== '') postParts.push(str(data.post_history_instructions).trim())
+  const postHistory = postParts.join('\n\n')
   if (postHistory !== '') {
     const macroCtx: MacroContext = {
       char: (typeof data.nickname === 'string' && data.nickname.trim() !== '') ? data.nickname.trim() : cardName(card),
@@ -2646,39 +2860,40 @@ export function lengthWarnings(card: CharacterCardV3): LengthWarning[] {
   return warnings
 }
 
-// ============================================================================ 34 字段契约（给 UI / 蒸馏共用的"填了几个"统计）
+// ============================================================================ 视图字段契约（给 UI / 蒸馏共用的"填了几个"统计）
 
 /**
- * 旧 34 字段契约（**唯一真相**是 `client/card-schema.ts` 的 `GROUPS`，这里是宿主侧镜像）。
+ * schema 2 编辑视图的字段契约（**唯一真相**是 `client/card-schema.ts` 的 `GROUPS`，这里是宿主侧镜像）。
  *
  * 为什么要镜像：宿主侧要算「这张卡填了几个字段」（`awu_card_save` 的 `stats`、面板完整度），
  * 而 client 的 TSX 不能被宿主 import。两边一致性由 `verify-tavern` 的 V25 断言（字段名逐字比对）。
+ * 9 组 18 字段：profile 8 + 记忆锚点 1 + 动态状态 3 + 用户身份 3 + 开场/示例 3。
  */
-export const LEGACY_FIELD_SPEC: Record<string, string[]> = {
-  basic: ['姓名', '年龄', '身份', '一句话背景'],
-  voice: ['对话节奏', '爱用句式', '自称', '对用户的称呼', '情绪口头禅', '禁忌词', '非语言小动作'],
-  personality: ['关键词', '内在矛盾', '对待亲近之人'],
-  relationship: ['关系起点', '角色怎么称呼用户', '用户怎么称呼角色'],
-  world: ['来处', '落差', '如今的日子', '你与他的旧'],
+export const CARD_VIEW_FIELD_SPEC: Record<string, string[]> = {
+  profile: ['一句话身份', '外貌', '性格', '身份与经历', '世界与处境', '说话与举止', '禁区与雷区', '关系与称呼'],
+  opening: ['opening', 'openings', 'mes_example'],
   memory_anchor: ['要点'],
   dynamic_state: ['当前情绪', '近况', '此刻在做什么'],
-  interaction_pref: ['回复长度倾向', '表情使用', '话题舒适区', '雷区'],
   user_persona: ['你是谁', '与 TA 的关系', '共同经历'],
-  opening: ['opening', 'openings'],
 }
 
-/** 34 字段里有几个填了内容（数组按"非空"算一条）。`total` 恒为 34。 */
-export function countFilledFields(card: CharacterCardV3 | LegacyCardView): { filled: number; total: number } {
-  const view = (isV3Card(card) ? toLegacyView(card) : card) as LegacyCardView
+/** 弃用别名：值与 {@link CARD_VIEW_FIELD_SPEC} 相同（保留 import 名，避免旧调用方断裂）。 */
+export const LEGACY_FIELD_SPEC = CARD_VIEW_FIELD_SPEC
+
+/** 18 字段里有几个填了内容（数组按"非空"算一条）。`total` 恒为 18。 */
+export function countFilledFields(card: CharacterCardV3 | CardView): { filled: number; total: number } {
+  const view = (isV3Card(card) ? toCardView(card) : card) as CardView
   let filled = 0
   let total = 0
-  for (const [group, fields] of Object.entries(LEGACY_FIELD_SPEC)) {
-    const bucket = group === 'opening' || group === 'openings'
+  for (const [group, fields] of Object.entries(CARD_VIEW_FIELD_SPEC)) {
+    const bucket = group === 'opening'
       ? (view as unknown as Json)
       : (view as unknown as Json)[group]
-    const record = isRecord(bucket) ? bucket : {}
+    const record = bucket as Record<string, unknown>
+    const empty = !isRecord(bucket)
     for (const field of fields) {
       total += 1
+      if (empty && group !== 'opening') continue
       const value = record[field]
       if (value === undefined || value === null) continue
       if (typeof value === 'string') { if (value.trim() !== '') filled += 1; continue }

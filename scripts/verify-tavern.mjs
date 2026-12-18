@@ -52,7 +52,7 @@ const section = (title) => console.log(`\n${title}`)
 
 const T = await import(lib('tavern.js'))
 const {
-  migrateLegacyCard, normalizeCard, toLegacyView, fromLegacyView,
+  migrateLegacyCard, normalizeCard, toLegacyView, fromLegacyView, toCardView, fromCardView,
   renderL1, renderL1Static, selectLoreEntries, expandMacros, parseDecorators,
   forgetCardText, cardSource, cardName, awiuOf, lengthWarnings, cardLengthStats,
   assertCardLimits, collectCardWarnings, CARD_SOFT_LIMITS, CARD_HARD_LIMITS,
@@ -101,8 +101,8 @@ for (const name of PRESETS) {
     `${name} 迁移后 spec 正确`)
   check(typeof card.data.name === 'string' && card.data.name === name,
     `${name} data.name = 目录名`)
-  check(awiuOf(card)?.schema === 1,
-    `${name} extensions.aiwu.schema === 1`)
+  check(awiuOf(card)?.schema === 2,
+    `${name} extensions.aiwu.schema === 2`)
   check(typeof card.data.first_mes === 'string' && card.data.first_mes.length > 0,
     `${name} first_mes 有内容`)
   check(card.data.alternate_greetings.length > 0,
@@ -131,29 +131,32 @@ for (const name of PRESETS) {
 
 // ================================================================ V3 / V4
 
-section('V3 · 34 字段经旧视图 round-trip（一个字段都不能落）')
+section('V3 · 旧 34 字段迁成 schema 2：旧文本在 profile 新块里找回（一个字段都不能落）')
 for (const name of PRESETS) {
   const { legacy, card } = migrated[name]
   const view = toLegacyView(card)
-  let checkedFields = 0
-  let broken = []
-  for (const [group, fields] of Object.entries(LEGACY_FIELDS)) {
-    for (const field of fields) {
-      const before = legacy[group]?.[field]
-      if (before === undefined || before === '' || (Array.isArray(before) && before.length === 0)) continue
-      checkedFields += 1
-      const after = view[group]?.[field]
-      if (!eq(before, after)) broken.push(`${group}.${field}`)
-    }
-  }
-  check(checkedFields >= 30 && broken.length === 0,
-    `${name}：${checkedFields} 个有值字段全部原样回来`,
-    broken.length === 0 ? undefined : `不一致：${broken.join(', ')}`)
-  // 开场白是顶层
+  const profile = view.profile ?? {}
+  const aiwu = awiuOf(card)
+  check(aiwu?.schema === 2, `${name}：schema 2`)
+  check(['basic', 'voice', 'personality', 'relationship', 'world', 'interactionPref'].every(k => aiwu?.[k] === undefined),
+    `${name}：旧分组不进活动层`)
+  check(aiwu?.legacy?.v1Snapshot?.basic?.identity === legacy.basic['身份'], `${name}：v1Snapshot 保留旧分组`)
+  check(profile['一句话身份'] === legacy.basic['身份'], `${name}：身份 → 一句话身份`)
+  check(profile['外貌'] === undefined, `${name}：旧卡不猜外貌（新增独立栏留空）`)
+  check(profile['性格']?.includes(legacy.personality['内在矛盾']), `${name}：内在矛盾 → 性格`)
+  check(profile['说话与举止']?.includes(legacy.voice['对话节奏']), `${name}：对话节奏 → 说话与举止`)
+  check(profile['关系与称呼']?.includes(legacy.relationship['关系起点']), `${name}：关系起点 → 关系与称呼`)
+  check(profile['禁区与雷区']?.includes(legacy.voice['禁忌词']), `${name}：禁忌词 → 禁区与雷区`)
+  check(profile['身份与经历']?.includes(legacy.basic['一句话背景']), `${name}：一句话背景 → 身份与经历`)
+  const pool = JSON.stringify(view)
+  const oldStrings = [...new Set(flattenStrings(legacy).filter(s => s.trim().length > 2))]
+  const missing = oldStrings.filter(s => !pool.includes(JSON.stringify(s).slice(1, -1)))
+  check(missing.length === 0, `${name}：${oldStrings.length} 条旧文本仍能在 v2 视图里找到`,
+    missing.length === 0 ? undefined : `缺失：${missing.slice(0, 2).map(s => s.slice(0, 40)).join(' | ')}`)
   check(view.opening === legacy.opening, `${name}：opening → first_mes → opening 原样`)
   check(eq(view.openings, legacy.openings), `${name}：openings → alternate_greetings → openings 原样`)
+  check(view.basic === undefined && view.voice === undefined && view.world === undefined, `${name}：旧 34 字段视图不再生成`)
 }
-
 section('V4 · 未知键不丢（旧卡自定义键 / 外部 extension）')
 {
   const legacy = await readPreset('虞照')
@@ -460,7 +463,7 @@ for (const name of PRESETS) {
   check(merged.data.extensions['other']?.['keep'] === 1, '别人的 extensions 没被洗掉')
   check(merged.data.character_book?.entries.length === 1, 'character_book 没被洗掉')
   check(merged.data.extensions.aiwu.dynamicState.mood === '改了一个字段', '改的字段生效')
-  check(eq(merged.data.extensions.aiwu.voice, withBook.data.extensions.aiwu.voice), '没改的声线原样')
+  check(eq(merged.data.extensions.aiwu.profile, withBook.data.extensions.aiwu.profile), '没改的 profile 原样')
 }
 
 // ================================================================ 忘却 V16 / 双渲染 V17
@@ -515,36 +518,27 @@ section('V17 · L1 不双渲染（P0-3：旧 renderCharacterCard 必须下线）
 
 // ================================================================ V18 golden
 
-section('V18 · 设计文档 §1.7 的 golden 样例即期望输出（文档即契约）')
+section('V18 · schema 2 迁移 golden（取代旧 34 字段文档 golden）')
 {
-  const docPath = join(root, 'docs', 'design', '2026-10-30-tavern-card.md')
-  let doc = ''
-  try { doc = await readFile(docPath, 'utf8') } catch { /* 下面统一报错 */ }
-  const anchor = doc.indexOf('### 1.7')
-  const fence = doc.indexOf('```json', anchor)
-  const end = doc.indexOf('```', fence + 7)
-  check(anchor > 0 && fence > 0 && end > fence, '设计文档里能找到 §1.7 的 json 样例')
-  if (anchor > 0 && fence > 0 && end > fence) {
-    const golden = JSON.parse(doc.slice(fence + 7, end))
-    const scrub = (value) => {
-      if (Array.isArray(value)) return value.map(scrub)
-      if (value === null || typeof value !== 'object') return value
-      const out = {}
-      for (const [key, item] of Object.entries(value)) {
-        if (['creation_date', 'modification_date', 'updated_at', 'at'].includes(key)) continue
-        out[key] = scrub(item)
-      }
-      return out
-    }
-    const actual = scrub(migrated['虞照'].card)
-    const expected = scrub(golden)
-    check(!('character_book' in actual), '（前置）迁移本身不生成 character_book')
-    delete expected.data.character_book
-    check(eq(actual, expected), '文档样例 === migrateLegacyCard(fixtures/legacy-cards/虞照)',
-      eq(actual, expected) ? undefined : firstDiff(actual, expected))
-  }
+  const card = migrated['虞照'].card
+  const legacy = migrated['虞照'].legacy
+  const aiwu = awiuOf(card)
+  check(aiwu?.schema === 2 && aiwu?.profile?.appearance === undefined, '虞照：迁成 schema 2，旧卡无外貌不编')
+  check(aiwu?.profile?.brief === legacy.basic['身份'], 'golden：身份 → profile.brief')
+  check(aiwu?.profile?.background?.includes(legacy.basic['一句话背景']), 'golden：背景 → profile.background')
+  check(aiwu?.profile?.personality?.includes(legacy.personality['关键词']?.[0] ?? ''), 'golden：关键词仍在 profile.personality')
+  check(aiwu?.profile?.speech?.includes(legacy.voice['对话节奏']), 'golden：声线 → profile.speech')
+  check(aiwu?.profile?.boundaries?.includes(legacy.voice['禁忌词']), 'golden：禁忌词 → profile.boundaries')
+  check(aiwu?.profile?.relationship?.includes(legacy.relationship['关系起点']), 'golden：关系 → profile.relationship')
+  check(card.data.description.includes('身份：') && card.data.description.includes('基本信息：26'), 'golden：description 由 profile 投影（含年龄）')
+  check(card.data.personality === aiwu?.profile?.personality, 'golden：personality 投影对齐')
+  check(card.data.scenario === aiwu?.profile?.scenario, 'golden：scenario 投影对齐')
+  check(card.data.system_prompt === `【声线基因（最高优先级，决定每一句的措辞）】\n${aiwu?.profile?.speech}`, 'golden：system_prompt 由 speech 投影')
+  check(card.data.post_history_instructions === `【收尾提醒】\n${aiwu?.profile?.boundaries}`, 'golden：post_history 由 boundaries 投影')
+  check(card.data.first_mes === legacy.opening, 'golden：开场白原样')
+  const view = toLegacyView(card)
+  check(eq(toLegacyView(fromLegacyView(view, card)), view), 'golden：v2 视图往返一致')
 }
-
 function firstDiff(a, b, path = '') {
   if (eq(a, b)) return undefined
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
@@ -589,9 +583,9 @@ section('附 · 装饰器解析 / 长度统计 / 关系档位')
   const long = normalizeCard({
     spec: 'chara_card_v3',
     spec_version: '3.0',
-    data: { name: '长描述卡', description: '长'.repeat(1300), tags: [], extensions: {} },
+    data: { name: '长描述卡', description: '长'.repeat(1700), tags: [], extensions: {} },
   })
-  check(long.data.description.length === 1300, '外部导入卡的长 description 原样保真（投影让路）')
+  check(long.data.description.length === 1700, '外部导入卡的长 description 原样保真（投影让路）')
   check(lengthWarnings(long).some(w => w.code === 'description'), 'description 超阈值触发软警告')
   check(!lengthWarnings(long).some(w => w.message.includes('错误')), '警告是"建议"措辞，不是拒绝')
 
@@ -674,8 +668,11 @@ section('附 · 装饰器解析 / 长度统计 / 关系档位')
       extensions: { aiwu: { schema: 1, basic: { identity: '结构身份' }, personality: { keywords: ['结构词'] } } },
     },
   })
-  check(supplied.data.description === '模型亲手写的描述', 'P0-8 默认模式：有结构的卡，模型自带 description 不被改写')
-  check(supplied.data.personality === '模型亲手写的性格', 'P0-8 默认模式：有结构的卡，模型自带 personality 不被改写')
+  check(supplied.data.description.includes('模型亲手写的描述') && supplied.data.description.includes('身份：结构身份'),
+    'P0-8 v2：模型手写 description 被无损吸收进 profile 后仍留在投影里')
+  check(supplied.data.personality.includes('模型亲手写的性格') && supplied.data.personality.includes('关键词：结构词'),
+    'P0-8 v2：模型手写 personality 被无损吸收进 profile 后仍留在投影里')
+  check(awiuOf(supplied)?.profile?.background?.includes('模型亲手写的描述'), 'P0-8 v2：原文进了 profile.background')
 
   const forced = normalizeCard({
     spec: 'chara_card_v3',
@@ -683,7 +680,7 @@ section('附 · 装饰器解析 / 长度统计 / 关系档位')
     data: JSON.parse(JSON.stringify(supplied.data)),
   })
   T.projectNative(forced.data, { overwrite: true })
-  check(forced.data.description === '身份：结构身份', 'P0-8 overwrite 模式：投影重写（面板/迁移/忘却走这条）')
+  check(forced.data.description === supplied.data.description, 'P0-8 overwrite 模式：投影与归一后结果一致（不丢手写原文）')
 
   check(T.relationBaseline('三年前家里安排你们结婚') === '亲密', '关系起点档：夫妻 → 亲密')
   check(T.relationBaseline('合租室友，他搬进来两个月') === '亲近', '关系起点档：室友 → 亲近')
@@ -704,9 +701,9 @@ section('附 · 装饰器解析 / 长度统计 / 关系档位')
   }
 }
 
-// ================================================================ 34 字段镜像 V25
+// ================================================================ 18 字段镜像 V25
 
-section('V25 · 宿主侧 34 字段镜像与 client/card-schema.ts 的 GROUPS 逐字一致')
+section('V25 · 宿主侧 18 字段镜像与 client/card-schema.ts 的 GROUPS 逐字一致')
 {
   const schemaPath = join(root, 'client', 'card-schema.ts')
   let schemaText = ''
@@ -715,13 +712,14 @@ section('V25 · 宿主侧 34 字段镜像与 client/card-schema.ts 的 GROUPS �
   const groupEnd = schemaText.indexOf('Draft', groupStart)
   const region = groupStart >= 0 ? schemaText.slice(groupStart, groupEnd > groupStart ? groupEnd : undefined) : ''
   const keys = [...region.matchAll(/\bkey:\s*'([^']+)'/gu)].map(m => m[1])
-  const mirrored = Object.values(T.LEGACY_FIELD_SPEC).flat()
-  check(keys.length === 34, `card-schema.ts 的 GROUPS 里抽到 ${keys.length} 个字段（期望 34）`)
+  const mirrored = Object.values(T.CARD_VIEW_FIELD_SPEC).flat()
+  check(keys.length === 18, `card-schema.ts 的 GROUPS 里抽到 ${keys.length} 个字段（期望 18）`)
+  check((region.match(/\bid:\s*'/gu) ?? []).length === 9, 'client GROUPS 是 9 个分组')
   check(eq(keys, mirrored), `宿主镜像与 client 逐字一致（${mirrored.length} 项）`,
     eq(keys, mirrored) ? undefined : `client=${JSON.stringify(keys)} 宿主=${JSON.stringify(mirrored)}`)
-  check(T.countFilledFields(migrated['虞照'].card).total === 34, 'countFilledFields 的 total 恒为 34')
+  check(T.countFilledFields(migrated['虞照'].card).total === 18, 'countFilledFields 的 total 恒为 18')
+  check(Object.keys(T.CARD_VIEW_FIELD_SPEC).length === 5, '宿主字段清单 5 个根（profile / opening / 3 个机器小对象）')
 }
-
 // ================================================================ 写盘：V14 / V15（沙箱）
 
 section('V14 / V15 · 存储层：损坏文件不丢卡 / 并发写盘不丢更新')
@@ -745,7 +743,7 @@ section('V14 / V15 · 存储层：损坏文件不丢卡 / 并发写盘不丢更�
 
     // ---- 读接口形状（Lead 决策 A）：readCard 返回旧视图，readCcV3 返回完整对象
     const view = await store.readCard(NAME)
-    check(view?.['basic']?.['身份'] === legacy.basic['身份'], 'readCard 返回旧 34 字段视图（既有调用方零改动）')
+    check(view?.profile?.['一句话身份'] === legacy.basic['身份'] && view?.basic === undefined, 'readCard 返回 schema 2 编辑视图（旧 34 字段结构已收拢）')
     const read = await store.readCcV3(NAME)
     check(read?.spec === 'chara_card_v3', 'readCcV3 返回 CCv3')
     const viewAlias = await store.readCardView(NAME)
@@ -888,7 +886,7 @@ section('V21 · REST 三键保存 + 导入预览（C7 全链路：保存不许�
     check(after?.data.character_book?.entries.length === 1, '只给 card：character_book 没被洗掉')
     check(after?.data.character_book?.entries[0]?.content === '别洗我', '只给 card：世界书内容原样')
     check(after?.data.extensions.aiwu.dynamicState?.mood === '被改过', '只给 card：改的字段生效')
-    check(after?.data.extensions.aiwu.voice?.pace?.includes('一次连发'), '只给 card：没改的声线原样')
+    check(after?.data.extensions.aiwu.profile?.speech?.includes('一次连发'), '只给 card：没改的声线原样（profile.speech）')
     check(typeof after?.data.description === 'string' && after.data.description.includes('身份：'), '原生字段被重新投影')
 
     // ---- 只给 ccv3：正常落盘
@@ -918,7 +916,7 @@ section('V21 · REST 三键保存 + 导入预览（C7 全链路：保存不许�
     const imported = res4.out.body?.ccv3
     check(Array.isArray(imported?.data?.tags) && Array.isArray(imported?.data?.group_only_greetings),
       '野生卡缺 tags / group_only_greetings 也能被归一化（补默认值）')
-    check(imported?.data?.extensions?.aiwu?.schema === 1, '野生卡被补上 extensions.aiwu')
+    check(imported?.data?.extensions?.aiwu?.schema === 2, '野生卡被补上 extensions.aiwu（schema 2）')
     check((await store.readCcV3('野卡')) === undefined, '导入预览**不写盘**（确认后才 save）')
 
     // ---- 导入非法内容：错误文案原样透出，不压成"导入失败"
@@ -937,8 +935,8 @@ section('V21 · REST 三键保存 + 导入预览（C7 全链路：保存不许�
       method: 'GET',
       url: `/_dsh/ai-with-u/character?name=${encodeURIComponent(NAME)}`,
     }), res7.res)
-    check(res7.out.body?.card?.['basic']?.['身份'] !== undefined && res7.out.body?.ccv3?.spec === 'chara_card_v3',
-      'GET /character 同时给 card（旧视图）与 ccv3')
+    check(res7.out.body?.card?.profile?.['一句话身份'] !== undefined && res7.out.body?.card?.basic === undefined && res7.out.body?.ccv3?.spec === 'chara_card_v3',
+      'GET /character 同时给 card（schema 2 编辑视图）与 ccv3')
   } finally {
     await rm(sandbox, { recursive: true, force: true })
   }
@@ -1040,29 +1038,141 @@ section('V24 · PromptController 四段装配（激活 → L1/世界书/时间�
 
 // ================================================================ 清空字段 V26
 
-section('V26 · 清空字段 / 清空整组真的清空（P1-3：不许被 base 或原生兜底复活）')
+section('V26 · 清空字段 / 清空整块真的清空（P1-3：不许被 base 或原生兜底复活）')
 {
   const card = migrated['虞照'].card
-  const view = toLegacyView(card)
-  check(Object.keys(view.world ?? {}).length > 0, '前置：这张卡本来有 world 分组可清')
+  const view = toCardView(card)
+  check((view.profile?.['世界与处境'] ?? '').length > 0, '前置：这张卡本来有 世界与处境 块可清')
 
-  // 模拟面板：清空单个字段（值为空串，键还在）+ 清空整个世界组
+  // 模拟面板：清空两个 profile 块（值为空串，键还在）
   const cleared = {
     ...view,
-    voice: { ...(view.voice ?? {}), 自称: '' },
-    world: { 来处: '', 落差: '', 如今的日子: '', 你与他的旧: '' },
+    profile: { ...(view.profile ?? {}), '世界与处境': '', '禁区与雷区': '' },
   }
-  const next = fromLegacyView(cleared, card)
-  const back = toLegacyView(next)
+  const next = fromCardView(cleared, card)
+  const back = toCardView(next)
 
-  check(back.voice?.['自称'] === undefined, `清空 voice.自称 后不再复活（实际 ${JSON.stringify(back.voice?.['自称'])}）`)
-  check(next.data.extensions.aiwu.voice?.selfRef === undefined, '结构里 selfRef 已删除')
-  check(back.world === undefined, '整组清空后 world 分组消失（不留空对象）')
+  check(back.profile?.['世界与处境'] === undefined, '清空 世界与处境 后不再复活')
+  check(back.profile?.['禁区与雷区'] === undefined, '清空 禁区与雷区 后不再复活')
+  check(next.data.extensions.aiwu.profile?.scenario === undefined, '结构里 scenario 已删除')
+  check(next.data.extensions.aiwu.profile?.boundaries === undefined, '结构里 boundaries 已删除')
   check(next.data.scenario === undefined || String(next.data.scenario).trim() === '', '原生 scenario 同步清空（不被兜底反解复活）')
-  check(eq(next.data.extensions.aiwu.basic, card.data.extensions.aiwu.basic), '没动的 basic 分组原样保留')
-  check(eq(next.data.extensions.aiwu.personality, card.data.extensions.aiwu.personality), '没动的 personality 原样保留')
+  check(next.data.post_history_instructions === undefined || String(next.data.post_history_instructions).trim() === '', '原生 post_history 同步清空')
+  check(next.data.extensions.aiwu.profile?.speech === card.data.extensions.aiwu.profile.speech, '没动的 speech 块原样保留')
+  check(next.data.extensions.aiwu.profile?.brief === card.data.extensions.aiwu.profile.brief, '没动的 brief 块原样保留')
 }
+// ================================================================ v0.6.0 schema 2 特性 V28
 
+section('V28 · v0.6.0 schema 2：外貌 / 示例对话 / 原文让路 / 混合态迁移 / 备份')
+{
+  // ---- 独立外貌栏：profile → description → L1，三层都要有
+  const made = normalizeCard({
+    spec: 'chara_card_v3', spec_version: '3.0',
+    data: {
+      name: '外貌测试', tags: [],
+      extensions: { aiwu: { schema: 2, profile: { brief: '北境剑士', appearance: '银发红瞳，身量高挑，披深灰斗篷。', speech: '说话慢，常留半句。', relationship: '旧识' } } },
+    },
+  })
+  check(String(made.data.description).includes('外貌：银发红瞳'), '外貌独立成栏并投影进 description')
+  check(renderL1Static(made).includes('银发红瞳'), '外貌进入常驻 L1')
+  const madeView = toCardView(made)
+  check(madeView.profile?.['外貌'] === '银发红瞳，身量高挑，披深灰斗篷。', '编辑视图读得到独立外貌块')
+  check(made.data.extensions.aiwu.profile?.appearance === '银发红瞳，身量高挑，披深灰斗篷。', 'aiwu.profile.appearance 是作者真相')
+
+  // ---- 示例对话：真可编辑，写回 data.mes_example 并进 L1
+  const withMes = { ...madeView, mes_example: '<START>\n{{user}}: 你叫什么？\n{{char}}: （垂眼）名字不重要。' }
+  const mesCard = fromCardView(withMes, made)
+  check(mesCard.data.mes_example.includes('名字不重要'), '示例对话写回原生 mes_example')
+  check(renderL1Static(mesCard).includes('名字不重要'), '示例对话进 L1「示例对话」')
+  check(toCardView(mesCard).mes_example?.includes('名字不重要') === true, '示例对话在编辑视图回读得到')
+
+  // ---- 半成品：schema 缺失 / schema1+profile / schema2+v1分组 都能收敛且幂等
+  const mixed = normalizeCard({
+    spec: 'chara_card_v3', spec_version: '3.0',
+    data: { name: '半成品', extensions: { aiwu: { schema: 1, basic: { identity: '旧身份', background: '旧背景' }, profile: { brief: '新身份', appearance: '银发' } } } },
+  })
+  const mixedAiwu = awiuOf(mixed)
+  check(mixedAiwu?.schema === 2 && mixedAiwu?.profile?.brief === '新身份' && mixedAiwu?.profile?.appearance === '银发', '半成品：已有 profile 优先')
+  check(mixedAiwu?.profile?.background === '旧背景', '半成品：profile 缺的块由 v1 分组补齐')
+  check(mixedAiwu?.basic === undefined && mixedAiwu?.legacy?.v1Snapshot?.basic?.identity === '旧身份', '半成品：旧分组进 v1Snapshot')
+  check(eq(normalizeCard(mixed), mixed), '半成品：二次归一字节稳定')
+  const half2 = normalizeCard({
+    spec: 'chara_card_v3', spec_version: '3.0',
+    data: { name: '半成品二', extensions: { aiwu: { schema: 2, basic: { identity: '无schema身份' }, voice: { selfRef: '我' } } } },
+  })
+  check(awiuOf(half2)?.schema === 2 && awiuOf(half2)?.profile?.brief === '无schema身份' && String(awiuOf(half2)?.profile?.speech).includes('自称：我'),
+    '半成品：schema2 却带 v1 分组 / 缺 profile 时也稳定收敛')
+  const noSchema = normalizeCard({
+    spec: 'chara_card_v3', spec_version: '3.0',
+    data: { name: '无schema', extensions: { aiwu: { basic: { identity: '无schema身份' } } } },
+  })
+  check(awiuOf(noSchema)?.schema === 2 && awiuOf(noSchema)?.profile?.brief === '无schema身份', 'schema 缺失按 v1 升级为 2')
+
+  // ---- 外部导入卡：raw 优先；补外貌清 raw.description（原文已有 background 承接）；补 speech/boundaries 保留 raw 指令
+  const ext = {
+    spec: 'chara_card_v3', spec_version: '3.0',
+    data: {
+      name: '外卡', description: '银发赤瞳的剑士，来自北境。', personality: '寡言、重诺。', scenario: '雨夜的酒馆。',
+      mes_example: '<START>\n{{user}}: 你好\n{{char}}: 嗯。',
+      system_prompt: '不要用第一人称叙述。', post_history_instructions: '别替用户说话。',
+      first_mes: '（看向门口）', tags: [], extensions: {},
+    },
+  }
+  const extNorm = normalizeCard(ext)
+  check(extNorm.data.description === ext.data.description && extNorm.data.mes_example === ext.data.mes_example,
+    '外部导入卡 description / mes_example 原文保真')
+  check(!!awiuOf(extNorm)?.imported?.raw?.system_prompt && !!awiuOf(extNorm)?.imported?.raw?.post_history_instructions,
+    '外部导入卡 raw.system_prompt / post_history 独立保存')
+  const extView = toCardView(extNorm)
+  check(extView.profile?.['身份与经历'] === ext.data.description && extView.profile?.['外貌'] === undefined,
+    '外部卡整段 description 进身份与经历，不猜外貌')
+  const extWithSpeech = {
+    ...extView,
+    profile: { ...(extView.profile ?? {}), 说话与举止: '新声线：句子短而冷。', 禁区与雷区: '新的禁区：别问家人。' },
+  }
+  const extEdited = fromCardView(extWithSpeech, extNorm)
+  check(awiuOf(extEdited)?.imported?.raw?.system_prompt === ext.data.system_prompt, '补 speech 不清 raw.system_prompt（原指令不丢）')
+  check(awiuOf(extEdited)?.imported?.raw?.post_history_instructions === ext.data.post_history_instructions, '补 boundaries 不清 raw.post_history_instructions')
+  const extL1 = renderL1(extEdited)
+  check(extL1.includes('新声线：句子短而冷。') && extL1.includes('不要用第一人称叙述。'), 'speech 与原 system_prompt 同时在 L1')
+  check(extL1.includes('新的禁区：别问家人。') && extL1.includes('别替用户说话。'), 'boundaries 与原收尾提醒同时在 L1')
+  const lookView = { ...extView, profile: { ...(extView.profile ?? {}), 外貌: '短银发，绿色眼睛。' } }
+  const lookEdited = fromCardView(lookView, extNorm)
+  check(awiuOf(lookEdited)?.imported?.raw?.description === undefined, '补外貌后 raw.description 让路')
+  check(String(lookEdited.data.description).includes('短银发，绿色眼睛。') && String(lookEdited.data.description).includes('来自北境'), '补外貌后原背景仍在 description')
+  const mesView = { ...extView, mes_example: '<START>\n{{user}}: 新问\n{{char}}: 新的示例答' }
+  const mesEdited = fromCardView(mesView, extNorm)
+  check(awiuOf(mesEdited)?.imported?.raw?.mes_example === undefined, '改 mes_example 后 raw.mes_example 让路')
+  check(renderL1Static(mesEdited).includes('新的示例答'), '改 mes_example 后 L1 用新示例')
+  check(renderL1Static(mesEdited).includes('银发赤瞳的剑士'), '改 mes_example 不会带走原 description 原文')
+
+  // ---- 旧预置（全量 schema2）关系档位不回归
+  const sakiko = normalizeCard(JSON.parse(await readFile(join(root, 'presets', '丰川祥子', 'card.json'), 'utf8')))
+  check(awiuOf(sakiko)?.schema === 2 && String(awiuOf(sakiko)?.profile?.appearance ?? '').length > 20, '预置卡 schema2 且外貌已独立成栏')
+  check(T.relationBaseline(awiuOf(sakiko)?.profile?.relationship ?? '') === '熟悉', '丰川祥子关系起点档仍为熟悉（未因收拢掉档）')
+
+  // ---- 磁盘备份：schema1 CCv3 首次写回前留下 card.aiwu-v1.bak.json；第二次保存不覆盖
+  const bdir = await mkdtemp(join(tmpdir(), 'aiwu-v06-bak-'))
+  try {
+    const { Store } = await import(lib('store.js'))
+    const store2 = new Store(bdir)
+    const oldRaw = {
+      spec: 'chara_card_v3', spec_version: '3.0',
+      data: { name: '备份角色', description: '旧描述', first_mes: '旧开场', tags: [], extensions: { aiwu: { schema: 1, basic: { identity: '旧身份' } } } },
+    }
+    await mkdir(join(bdir, 'characters', '备份角色'), { recursive: true })
+    await writeFile(join(bdir, 'characters', '备份角色', 'card.json'), JSON.stringify(oldRaw))
+    const upgraded = normalizeCard(oldRaw)
+    await store2.saveCard({ name: '备份角色', ccv3: upgraded })
+    const bak1 = JSON.parse(await readFile(store2.aiwuV1BackupPath('备份角色'), 'utf8'))
+    check(eq(bak1, oldRaw), 'schema1 CCv3 首次写盘留下 card.aiwu-v1.bak.json')
+    await store2.saveCard({ name: '备份角色', ccv3: { ...upgraded, data: { ...upgraded.data, description: '再改一次' } } })
+    const bak2 = JSON.parse(await readFile(store2.aiwuV1BackupPath('备份角色'), 'utf8'))
+    check(eq(bak2, oldRaw), '再次保存不覆盖 aiwu-v1 备份')
+  } finally {
+    await rm(bdir, { recursive: true, force: true })
+  }
+}
 // ================================================================ 存储硬化 V27
 
 section('V27 · 存储硬化：跨实例锁 / BOM / 旧卡备份 / 孤儿索引 / 重名 / 体量上限 / 世界书正则护栏')

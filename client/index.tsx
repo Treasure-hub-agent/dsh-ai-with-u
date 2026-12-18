@@ -1752,10 +1752,13 @@ function CharacterDetailView(props: {
   }
 
   const card = detail.card
-  const basic = entriesOf(card.basic)
-  const personality = entriesOf(card.personality)
-  const voice = entriesOf(card.voice)
-  const relationship = entriesOf(card.relationship)
+  // schema 2：8 个 profile 粗块（含独立的外貌栏）按 toCardView 的固定顺序展示
+  const profileRows = entriesOf(card.profile)
+  // 宿主与前端短暂版本不一致时的只读兜底：旧宿主仍返回 34 字段视图，详情页不至于空白。
+  const fallbackRows = profileRows.length === 0
+    ? [...entriesOf(card.basic), ...entriesOf(card.personality), ...entriesOf(card.voice), ...entriesOf(card.relationship)]
+    : []
+  const detailRows = profileRows.length > 0 ? profileRows : fallbackRows
   const turns = Number(detail.session?.turn_count ?? 0) || 0
   // 标题写「最近日记」就得真的只给最近几条（C 报告 P1-5：以前是整份日记全渲染）。
   const recentDiary = recentDiaryLines(detail.diary, DETAIL_DIARY_LINES)
@@ -1942,24 +1945,9 @@ function CharacterDetailView(props: {
         </div>
       )}
 
-      {basic.length > 0 && (
+      {detailRows.length > 0 && (
         <Section title={t('detail.card')}>
-          {basic.map(([k, v]) => <Field key={k} k={k} v={v} />)}
-        </Section>
-      )}
-      {personality.length > 0 && (
-        <Section title={t('detail.personality')}>
-          {personality.map(([k, v]) => <Field key={k} k={k} v={v} />)}
-        </Section>
-      )}
-      {voice.length > 0 && (
-        <Section title={t('detail.voice')}>
-          {voice.map(([k, v]) => <Field key={k} k={k} v={v} />)}
-        </Section>
-      )}
-      {relationship.length > 0 && (
-        <Section title={t('detail.relationship')}>
-          {relationship.map(([k, v]) => <Field key={k} k={k} v={v} />)}
+          {detailRows.map(([k, v]) => <Field key={k} k={k} v={v} />)}
         </Section>
       )}
       <Section title={t('detail.diary')} count={detail.diary.length}>
