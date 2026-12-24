@@ -1720,17 +1720,13 @@ html:not([data-ds-dark-theme]) body:not([data-ds-dark-theme]) :is(.awu-scope, .a
 .awu-detail {
   display: flex;
   flex-direction: column;
-  /* 分组间距 16→20（W1-C）：详情页现在把"删除"下沉到最底部，一屏里会出现 5~6 个分组，
+  /* 分组间距 16→20（W1-C）：一屏里会出现 5~6 个分组，
      16px 会让相邻两组的 kicker 贴到上一组的最后一行上。 */
   gap: var(--awu-gap-8);
   max-width: var(--awu-content-max);
   margin: 0 auto;
   animation: awu-slide-in var(--awu-dur-3) var(--awu-ease);
 }
-
-/* 「删除」下沉到详情底部（契约 §2.5）：它现在是 .awu-detail 的直接子元素，
-   纵向节奏由上面的 gap 负责，不要再叠自己的 margin-top。 */
-.awu-detail > .awu-dangerZone { margin-top: 0; }
 
 .awu-detailNav { display: flex; align-items: center; gap: var(--awu-gap-4); min-width: 0; }
 

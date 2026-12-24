@@ -1783,6 +1783,12 @@ head('[26] 面板入口 · 纪律包三档胶囊（真的调 /discipline）与�
         bad('⋯ 菜单保住 mode / opening / export',
           '把全局项挪走时顺手删掉了其它菜单项（切模式 / 换开场白 / 导出）。该找 client-ui')
       }
+
+      const deleteAtMenu = /key:\s*'delete'[^}]*?onSelect:\s*onDelete[^}]*?danger:\s*true/u.test(menu)
+      const deleteNoArea = !/awu-dangerZone[\s\S]{0,400}?onClick=\{onDelete\}/u.test(panel)
+      if (deleteAtMenu && deleteNoArea) ok('删除角色卡入口在 ⋯ 菜单内（危险项），详情底部不重复出现', 'delete / danger / onDelete')
+      else bad('删除角色卡入口在 ⋯ 菜单内（危险项）且详情底部不重复',
+        `menu=${deleteAtMenu ? '有' : '缺'}（需 key: 'delete' + onSelect: onDelete + danger: true）；底部重复=${deleteNoArea ? '否' : '是'}。该找 client-ui`)
     }
   }
 }

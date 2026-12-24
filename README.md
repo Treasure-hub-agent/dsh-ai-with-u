@@ -7,7 +7,7 @@
 ![license](https://img.shields.io/badge/license-MIT-2563eb)
 ![platform](https://img.shields.io/badge/DSH-desktop-1f6feb)
 ![node](https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&logoColor=white)
-![self-checks](https://img.shields.io/badge/self--checks-1195%20passed-16a34a)
+![self-checks](https://img.shields.io/badge/self--checks-1196%20passed-16a34a)
 
 <p align="center">
   <img src="docs/assets/panel.png" width="880" alt="角色管理器面板：左侧角色簿，右侧角色卡详情、会话绑定与编辑入口">
@@ -65,6 +65,7 @@
 - **34 个微字段 → 9 组 18 字段**：`profile` 8 个粗颗粒散文块（一句话身份 / 外貌 / 性格 / 身份与经历 / 世界与处境 / 说话与举止 / 禁区与雷区 / 关系与称呼）+ 3 个开场/示例字段 + 7 个保留的机器语义字段；`mes_example` 示例对话接回编辑器。
 - **旧卡无损迁移**：schema 1 与旧中文 34 字段卡读时合并进 `profile`，旧分组快照进 `legacy.v1Snapshot`；首次写回 schema 2 前留 `card.aiwu-v1.bak.json`（旧无 spec 卡仍为 `card.v1.bak.json`）。外部酒馆卡继续 `imported.raw` 原文优先。
 - **契约与自检**：`awu_card_save` 接受只有 `extensions.aiwu.profile` 的卡并自动投影；`verify-tavern` 新增 V28，`verify-distill` 新增纯 profile 落卡。
+- **删除入口调整**：详情页底部的删除危险区已移除。删除角色卡位于动作区「⋯」菜单末尾（导出角色卡之后），红色危险项样式，仍经二次确认对话框执行。
 
 以下为 v0.5.6 及更早的更新：
 
@@ -594,7 +595,7 @@ npm run typecheck:client # 只查浏览器侧类型
 
 徽章上的数字 = build 串里十套自检的通过项之和，失败项必须为 0、skip 也必须为 0。**各套总数与合计以 verify 输出实测为准，不在文档里回填逐套分解清单**——1025 时代的教训：这套数字从手写成 515 起，先后漂移出 515 / 981 / 1025 三套口径（981 与 1025 曾一度并存），自检断言增减是常态，宁可每次实测也不要维护第二份会过期的清单。
 
-当前徽章 **1195** 是 v0.6.0 全链实测回填（已合并 v0.5.6 的安全修复）。之后每次增删断言都按实测更新徽章。
+当前徽章 **1196** 是 v0.6.0 全链实测回填（已合并 v0.5.6 的安全修复）。之后每次增删断言都按实测更新徽章。
 
 `verify-wiring` 补的是其余七套查不到的盲区：**类型检查只问「类型对不对」，不问「有没有人调用」**。一个 17 KB 的世界书数据层可以零引用地躺在仓库里，一个 `POST /character/import` 可以注册完就没下文——这两种状态下 `tsc`、打包、其余自检全绿，但用户打开面板什么都看不到。脚本只做静态扫描（读源码找路由字符串与调用点），失败文案写清「缺什么 + 该找谁」。最后一组会把 `lib/prompt.js` 拿回来跟源码逐字比纪律包文本，抓「改了源码没重编」；产物不存在或比源码旧时跳过，不报红。
 

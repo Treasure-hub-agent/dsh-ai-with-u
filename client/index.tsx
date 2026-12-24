@@ -1403,7 +1403,7 @@ interface CardMenuItem {
   onSelect: () => void
   /** 在这一项之前画一条 `.awu-menuSep` 分隔线（按语义分组，不按数量硬塞） */
   sepBefore?: boolean
-  /** 危险项（红字 + 红 hover），目前详情页把删除下沉到 dangerZone，留着给以后用 */
+  /** 危险项（红字 + 红 hover）：角色卡删除放在 ⋯ 菜单末尾 */
   danger?: boolean
 }
 
@@ -1836,7 +1836,7 @@ function CharacterDetailView(props: {
             - 第 2 枚 = **全局启用**（与绑定同级、不弱化、不进 ⋯）：全局启用中**同位置**变
               「退出全局」。它以前藏在 ⋯ 第一项里，用户得先点开菜单才知道有这个作用域。
             - 第 3 枚 = 编辑（次）。
-            - 第 4 枚 = ⋯（切模式 / 换开场白 / 导出；危险项在页面底部的 dangerZone）。
+            - 第 4 枚 = ⋯（切模式 / 换开场白 / 导出 / 删除角色卡）。
             两枚作用域按钮与下方 `.awu-bindHints` 的两条说明一一对应（顺序也一致）。
           */}
           {boundHere ? (
@@ -1914,6 +1914,7 @@ function CharacterDetailView(props: {
               { key: 'mode', label: t('active.mode.switch'), onSelect: onSwitchMode },
               { key: 'opening', label: t('opening.next'), onSelect: onNextOpening },
               { key: 'export', label: t('detail.export'), onSelect: onExport, sepBefore: true },
+              { key: 'delete', label: t('detail.delete'), onSelect: onDelete, sepBefore: true, danger: true },
             ]}
           />
         </div>
@@ -1965,30 +1966,6 @@ function CharacterDetailView(props: {
         )}
       </Section>
 
-      {/*
-        危险操作下沉到页面最底部、与「改点什么」彻底分开（C 报告 P1-4）：
-        hero 里只有「两枚作用域 + 编辑 + ⋯」（见上方动作排布），删除改在这里，
-        复用日记页那套 dangerZone 样式。
-      */}
-      <div className="awu-dangerZone">
-        <div className="awu-sectionHead">{t('diary.actions')}</div>
-        <div className="awu-dangerRow">
-          <div className="awu-dangerText">
-            <b data-danger="true">{t('detail.delete')}</b>
-            <span>{t('detail.deleteHint')}</span>
-          </div>
-          <button
-            type="button"
-            className="awu-btn"
-            data-size="sm"
-            data-kind="danger"
-            onClick={onDelete}
-            disabled={busy}
-          >
-            {t('detail.delete')}
-          </button>
-        </div>
-      </div>
     </div>
   )
 }
