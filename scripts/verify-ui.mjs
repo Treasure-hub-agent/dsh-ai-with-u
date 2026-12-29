@@ -8,7 +8,7 @@
  * 把注释里的 markdown 反引号写进模板串（真实事故，两次）、把 `data-x={false}`
  * 交给属性存在性选择器（真实事故，一次）。这些都靠肉眼看不住，只能用机器盯。
  *
- * 七条断言（每条都对应一次真实踩坑或明确的设计承诺）：
+ * 八条断言（每条都对应一次真实踩坑或明确的设计承诺）：
  *   1. 三份 styles 的模板串里反引号必须 0；`${` 只允许既有插值白名单；花括号平衡
  *   2. @keyframes 闭环：没有死动画、也没有引用不存在的动画名
  *   3. 动画/过渡时长必须走令牌（`var(--awu-t-*)`），历史字面量走白名单且不许增长
@@ -16,6 +16,7 @@
  *   5. 不允许 `transition: all`
  *   6. 属性选择器一律带值（`[data-x="true"]`），存在性匹配会连 "false" 一起命中
  *   7. 卡片错峰上限 `min(index, 8)` 不得放大
+ *   8. 面板关闭按钮固定在 `.awu-head` 标题右上角，`mainHeadActions` 不得重复关闭入口
  *
  * 扫描前统一剥掉 CSS 注释：注释里为了讲道理会引用选择器写法，不剥就会误报
  * （本脚本第一版正是这么误报了 5 条）。
@@ -247,6 +248,32 @@ const tsxSources = new Map(tsxFiles.map((f) => [f, stripTsComments(readFileSync(
   }
   if (problems.length === 0) ok('卡片错峰上限 ≤ 8，步长一律走 CARD_STAGGER 令牌')
   else fail('卡片错峰上限/步长', problems)
+}
+
+// ---------------------------------------------------------------- 8. 面板关闭按钮固定在标题右上角
+{
+  const source = tsxSources.get('index.tsx') ?? ''
+  const closeKey = "t('panel.close')"
+  const ariaClose = 'aria-label={t(\'panel.close\')}'
+  const headAt = source.indexOf('className="awu-head"')
+  const statusAt = headAt >= 0 ? source.indexOf('className="awu-status', headAt) : -1
+  const closeAt = source.indexOf(closeKey)
+  const closeCount = source.split(closeKey).length - 1
+  const ariaCount = source.split(ariaClose).length - 1
+  const actionsAt = source.indexOf('const mainHeadActions = (')
+  const actionsEnd = actionsAt >= 0 ? source.indexOf('return (', actionsAt) : -1
+  const actions = actionsAt >= 0 && actionsEnd > actionsAt ? source.slice(actionsAt, actionsEnd) : ''
+  const problems = []
+  if (closeCount !== 2) problems.push(`t('panel.close') 出现 ${closeCount} 次（应为 2 次：一枚按钮的 title + aria-label，重复按钮会被算进来）`)
+  if (ariaCount !== 1) problems.push(`aria-label={t('panel.close')} 出现 ${ariaCount} 次（应恰好 1 枚关闭按钮）`)
+  if (headAt < 0) problems.push('找不到 .awu-head 面板标题区')
+  if (closeAt < 0 || statusAt < 0 || !(headAt < closeAt && closeAt < statusAt)) {
+    problems.push('关闭按钮不在 .awu-head 标题区内（应固定在面板右上角，位于状态带之前）')
+  }
+  if (actionsAt < 0 || actionsEnd < 0) problems.push('找不到 mainHeadActions 区块')
+  else if (actions.includes(closeKey)) problems.push('mainHeadActions 仍包含关闭按钮（会与标题栏重复，且跟着标签栏/窄屏列表态移动）')
+  if (problems.length === 0) ok('面板关闭按钮固定在 .awu-head 右上角，mainHeadActions 不重复')
+  else fail('面板关闭按钮位置', problems)
 }
 
 console.log('')

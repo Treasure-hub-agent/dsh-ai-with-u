@@ -46,7 +46,11 @@ interface SlotApi {
 }
 
 interface LocaleApi {
-  register: (namespace: string, dictionaries: Record<string, Record<string, string>>) => Disposable
+  /**
+   * DSH 0.4 对外部命名空间公开的是单语言形式：`register(namespace, locale, dict)`。
+   * （两参数「全部语言一起注册」的重载只面向编译期声明过的 LocaleNamespaceMap 命名空间。）
+   */
+  register: (namespace: string, locale: string, dictionaries: Record<string, string>) => Disposable
 }
 
 interface ClientCtx {
@@ -140,10 +144,31 @@ export function apply(ctx: ClientCtx): void {
     }
   }, 'ai-with-u: styles')
 
-  ctx.effect(
-    () => ctx.locale.register(NS, localeDictionaries as unknown as Record<string, Record<string, string>>),
-    'ai-with-u: dictionaries',
-  )
+  // 0.4 起逐语言注册；卸载时把每个语言的 disposer 一并释放。
+  ctx.effect(() => {
+    const disposers: Disposable[] = []
+    const releaseAll = (): void => {
+      for (let i = disposers.length - 1; i >= 0; i -= 1) {
+        const dispose = disposers[i]
+        if (dispose === undefined) continue
+        try {
+          dispose()
+        } catch (error) {
+          console.error('[ai-with-u] 释放 locale 注册失败', error)
+        }
+      }
+    }
+    try {
+      for (const [locale, dict] of Object.entries(localeDictionaries)) {
+        disposers.push(ctx.locale.register(NS, locale, dict as Record<string, string>))
+      }
+    } catch (error) {
+      // 中途失败（重复注册等）时回滚已成功的语言，别留下半边字典让热重载再撞重复注册。
+      releaseAll()
+      throw error
+    }
+    return releaseAll
+  }, 'ai-with-u: dictionaries')
 
   ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
     name: 'sidebar.footer.action',

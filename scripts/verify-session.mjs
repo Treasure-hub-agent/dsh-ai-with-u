@@ -51,7 +51,7 @@ const { createTools } = await import(lib('tools.js'))
 const { buildRoutes } = await import(lib('web.js'))
 const {
   PromptController, SECTION_BASELINE, SECTION_DISCIPLINE, SECTION_ACTIVE,
-  BASELINE_TEXT, DISCIPLINE_TEXT, DISCIPLINE_FULL_TEXT,
+  BASELINE_TEXT, DISCIPLINE_TEXT, DISCIPLINE_FULL_TEXT, readSessionId,
 } = await import(lib('prompt.js'))
 
 const store = new Store(sandbox)
@@ -467,6 +467,28 @@ section('9. 宿主钩子：agent/turn-stopping 真正写盘')
   const returned = preHandler({ agent: { id: 'session-test', session: fakeSession }, signal: new AbortController().signal }, () => { nextCalled = true; return decision })
   check(nextCalled === true, 'agent/pre-step 正确调用 next()（不会卡住对话）')
   check(returned === decision, 'pre-step 把 next() 的决策原样返回')
+
+  // ---- DSH 0.4 汇编上下文：session 是第一等字段，不再保证带 agent ----
+  const assembleHandler = handlers.get('system-prompt/assemble')
+  const assembleResult = {
+    sections: [
+      { name: 'aiwu:active-character', text: 'STALE' },
+      { name: 'other-section', text: 'keep' },
+    ],
+  }
+  const assembled = await assembleHandler({}, { session: fakeSession }, async () => assembleResult)
+  const rewritten = assembled.sections.find(s => s.name === 'aiwu:active-character')?.text
+  check(rewritten !== undefined && rewritten !== '' && rewritten !== 'STALE',
+    '0.4 装配上下文只带 session 时，system-prompt/assemble 仍会刷新并重写我们的段')
+  check(assembled.sections.find(s => s.name === 'other-section')?.text === 'keep', '不碰其它插件的段')
+
+  const childSession = { id: 'child-session-04', header: { origin: 'subagent' }, snapshotEvents: () => [] }
+  const childResult = { sections: [{ name: 'aiwu:active-character', text: 'OLD-CHILD' }] }
+  const childAssembled = await assembleHandler({}, { session: childSession }, async () => childResult)
+  // 这是新路径护栏：修复前的代码在「没有 agent」时本来就不重写，所以单看这条抓不住旧 bug；
+  // 上面「只带 session 时会刷新并重写」才是 0.4 会话回退的回归断言。
+  check(childAssembled.sections[0].text === 'OLD-CHILD',
+    '0.4 上下文只带子代理 session 时不重写（子代理不注入人设）')
 
   // 同一轮重复触发不会重复计数
   turnHandler({ agent: { id: 'session-test', session: fakeSession }, turn: 1 })
@@ -1576,6 +1598,39 @@ section('23. GET /character 的 diag：按**这张卡**算，不借用当前生�
   check(activeDiag !== undefined && !activeDropped.some(name => name.includes('旁卡')),
     '生效角色的名单里没有旁卡的条目（两张卡互不串）',
     '生效角色拿到了别的卡的被裁名单：这正是本条断言要防的「借用别人的 diag」')
+}
+
+// ---------------------------------------------------------------- 23. 0.4 会话身份与 subAgentVerdict
+
+section('23. DSH 0.4 会话身份：readSessionId 与 subAgentVerdict 把 session 当身份来源')
+{
+  check(readSessionId({ agent: { id: 'agent-only', session: { id: ' sess-1 ' } } }) === 'sess-1',
+    'agent.session.id 优先读取并 trim')
+  check(readSessionId({ session: { id: 'sess-2' }, scope: { id: 'scope-not-session' } }) === 'sess-2',
+    'context.session 优先于 scope 的裸 id')
+  check(readSessionId({ scope: { id: 'scope-not-session' } }) === undefined,
+    '只有 scope.id 时不冒充会话 id（0.4 回归修法）')
+  check(readSessionId({ agent: { id: 'agent-only' } }) === 'agent-only', '只有 agent.id 时仍可读（旧工具夹具）')
+
+  const { pc } = await makePromptHost()
+  // 只验证 subAgentVerdict 的「身份来源门槛」与转发：判定器用 session.header.origin 或显式 sessionId 判子代理
+  pc.setSubAgentPredicate((sid, assembly) => {
+    if (sid === 'sub-1') return true
+    const session = typeof assembly === 'object' && assembly !== null
+      ? assembly.session
+      : undefined
+    return typeof session === 'object' && session !== null
+      && (session.header?.origin === 'subagent' || session.header?.origin === 'side')
+  })
+  check(pc.subAgentVerdict({ session: { id: 'main-1' } }) === 'main',
+    '0.4 装配上下文只带主会话 session 时判为 main（旧实现会误报 unknown）')
+  check(pc.subAgentVerdict({ session: { id: 'sub-2', header: { origin: 'subagent' } } }) === 'subagent',
+    '0.4 装配上下文只带子代理 session 时判为 subagent')
+  check(pc.subAgentVerdict({ session: { id: 'side-3', header: { origin: 'side' } } }) === 'subagent',
+    'side 会话也算子代理')
+  check(pc.subAgentVerdict({}) === 'unknown', '既无 agent/session 又无 sessionId 时仍为 unknown')
+  check(pc.subAgentVerdict(undefined, 'sub-1') === 'subagent', '显式 sessionId 仍能判子代理')
+  pc.uninstall()
 }
 
 // ---------------------------------------------------------------- 清理

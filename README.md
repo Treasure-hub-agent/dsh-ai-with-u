@@ -2,12 +2,12 @@
 
 **给 DeepSeek Harness 的角色扮演插件。** 蒸馏任意 IP 角色卡并让你的大肥鱼成为 TA，选一张角色卡点「启用」，人设立刻生效；点「退出」，干净拔出，正常工作不受影响。
 
-![version](https://img.shields.io/badge/version-0.6.0-d97706)
+![version](https://img.shields.io/badge/version-0.6.1-d97706)
 ![npm](https://img.shields.io/npm/v/dsh-ai-with-u?color=cb3837&logo=npm)
 ![license](https://img.shields.io/badge/license-MIT-2563eb)
 ![platform](https://img.shields.io/badge/DSH-desktop-1f6feb)
 ![node](https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&logoColor=white)
-![self-checks](https://img.shields.io/badge/self--checks-1196%20passed-16a34a)
+![self-checks](https://img.shields.io/badge/self--checks-1227%20passed-16a34a)
 
 <p align="center">
   <img src="docs/assets/panel.png" width="880" alt="角色管理器面板：左侧角色簿，右侧角色卡详情、会话绑定与编辑入口">
@@ -57,7 +57,15 @@
 
 ## 最近更新
 
-> 当前版本 **v0.6.0**。
+> 当前版本 **v0.6.1**。
+
+**v0.6.1 · 适配 DSH 0.4.0-rc.1**
+
+- **宿主装配上下文**：`system-prompt/assemble` 兼容 0.4 的 `context.session`（`agent` 仍是可选扩展字段）；只带 `session` 的装配路径也会刷新缓存并重写插件六段，子代理只带 session 时同样不注入、不重写。`readSessionId` 优先读 `session` 且不把 `scope` 的裸 id 当会话 id；`subAgentVerdict` 在只有 `session` 而不带 `sessionId` 时不再误判 `unknown`。
+- **依赖与引擎声明**：`engines.dsh` 升至 `^0.4.0-rc.1`，`@deepseek-ai/cordis` 升至 `~4.3.0`，`dsh-system-prompt` / `dsh-tools` 升至 `^0.4.0-rc.1`；工具定义、审批决策与 Web 路由按 0.4 契约核对。
+- **客户端**：locale 注册改用 0.4 单语言三参数形式，释放顺序稳定且中途失败会回滚已注册语言；蒸馏指令发送按 0.4 `InputActions.insertText(text, span)` 的必填快照契约，改为现抓 span、返回 false 时重抓重试一次，抛错/缺快照能力只报一次不重试；`composerReady` 同时要求 `insertText` 与 `captureInsertion`。
+- **面板关闭入口**：关闭按钮移到面板标题右上角（`.awu-head`，窄屏列表态也始终可见），不再藏在标签栏右端或随哪一列显示而移动；右栏头部只保留刷新/返回列表；编辑态由编辑器自己顶部的关闭先退回详情（有未保存草稿会拦截）。中文文案改为「关闭面板」。
+- **自检**：全链构建通过（1227 项断言，0 失败），新增 0.4 `session` 装配上下文、`readSessionId`/`subAgentVerdict`、locale 三参数注册与 `insertText` 快照重试的回归断言，以及 `verify-ui` 对关闭按钮固定在 `.awu-head` 右上角的结构检查。
 
 **v0.6.0 · 角色卡 schema 2：外貌入栏 + 粗颗粒编辑层**
 
@@ -240,13 +248,13 @@ flowchart LR
 
 ### 前提
 
-- DeepSeek Harness 0.3.0-rc.1+ 桌面版（desktop profile）
-- Node `^24.22.3 || >=26.13.1`（与 DSH 0.3 的要求对齐）
+- DeepSeek Harness 0.4.x（>= 0.4.0-rc.1）桌面版（desktop profile）
+- Node `^24.22.3 || >=26.13.1`（与 DSH 0.4 的要求对齐）
 - 不需要编译 C++，零原生依赖
 
 ### 步骤
 
-仓库当前版本 **0.6.0**。npm 上的 0.5.3 面向旧版 DSH（0.2.x），在 DSH 0.3.0-rc.1 上会被拒绝加载；请先从源码构建安装，或等 0.6.0 发布到 npm 后安装 `dsh-ai-with-u@0.6.0+`。
+仓库当前版本 **0.6.1**。npm 上的 0.5.3 面向旧版 DSH（0.2.x），在 DSH 0.4.0-rc.1 上也会被拒绝加载；请先从源码构建安装，或等 0.6.1 发布到 npm 后安装 `dsh-ai-with-u@0.6.1`（或之后的 0.6.x 版本）。
 
 从源码构建：
 

@@ -19,7 +19,7 @@ const zh = {
 
   'panel.kicker': 'AI WITH U',
   'panel.title': '角色管理器',
-  'panel.close': '收起面板',
+  'panel.close': '关闭面板',
   'panel.refresh': '刷新数据',
   // ---- 渲染异常兜底（entry.tsx 的 PanelBoundary 降级按钮）----
   'panel.crash': '角色管理器发生错误',

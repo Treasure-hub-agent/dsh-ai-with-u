@@ -3868,7 +3868,7 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
     `<CharacterDetailView key={detailName}>` 的重挂载补上（见下面 tab === 'roster' 那段）。
   */
 
-  /** 右栏头部右侧的全局动作：窄屏「返回列表」+ 刷新 + 关闭。 */
+  /** 右栏头部右侧的动作：窄屏「返回列表」+ 刷新（面板级关闭固定在 .awu-head 右上角）。 */
   const mainHeadActions = (
     <div className="awu-headActions">
       {contentOnTop && !(tab === 'roster' && detailName !== '') && (
@@ -3894,15 +3894,6 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
         disabled={busy}
       >
         {busy ? <IconSpinner size={15} /> : <IconRefresh size={15} />}
-      </button>
-      <button
-        type="button"
-        className="awu-iconBtn"
-        title={t('panel.close')}
-        aria-label={t('panel.close')}
-        onClick={() => setOpen(false)}
-      >
-        <IconClose size={15} />
       </button>
     </div>
   )
@@ -4013,9 +4004,8 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
           ) : (
           <>
           {/*
-            头部只留「这是什么 + 一行总量」。刷新/关闭这类全局动作归右栏 `awu-mainHead`
-            （契约 §2.4）—— 1120px 宽的头部原来只放两枚图标、而主 CTA 挤在 340px 左栏，
-            空间分配是反的（C 报告 P1-1）。
+            头部留「这是什么 + 一行总量」，面板级关闭固定在真正的右上角（始终在 .awu-head，
+            不随标签栏/窄屏列表态移动）；刷新归右栏 `awu-mainHead`（契约 §2.4）。
             标题改走字典：`panel.title` 早就存在，但这里以前是硬编码「角色管理器」，
             英文界面下最显眼的 H1 一直是中文（C 报告 P1-8）。
           */}
@@ -4040,6 +4030,21 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
                   <b>{stats.turns}</b>{t('stats.turns')}
                 </span>
               </div>
+            </div>
+            {/*
+              面板右上角的关闭入口：只在非编辑态渲染；编辑态由 CardEditor 顶部的关闭
+              （未保存草稿走它的确认弹层）先退回详情，避免两枚 × 上下叠在一起。
+            */}
+            <div className="awu-headActions">
+              <button
+                type="button"
+                className="awu-iconBtn"
+                title={t('panel.close')}
+                aria-label={t('panel.close')}
+                onClick={() => setOpen(false)}
+              >
+                <IconClose size={15} />
+              </button>
             </div>
           </div>
 
@@ -4183,9 +4188,9 @@ export function CharacterPanel(props: FooterActionProps): JSX.Element {
                 */}
                 {showTabsInRail && tabsNode}
                 {/*
-                  窄屏列表态没有内容列 → mainHead 不在了，刷新/关闭会跟着一起消失。
-                  这两个是面板级动作（关掉整个面板、重取数据），不能让它们依赖"哪一列在显示"，
-                  所以在列表态把它们跟 tabs 一起搬到左栏头部（同一时刻只存在一处）。
+                  窄屏列表态没有内容列 → mainHead 不在了，刷新会跟着一起消失。
+                  刷新不依赖「哪一列在显示」，所以在列表态把它跟 tabs 一起搬到左栏头部
+                  （同一时刻只存在一处）；关闭按钮已在 .awu-head 右上角，与列无关。
                 */}
                 {showTabsInRail && mainHeadActions}
 

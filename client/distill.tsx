@@ -31,9 +31,11 @@
  * 「忙碌期不许关」这条也不再靠本文件的守卫：`Overlay` 的 `onRequestClose={() => !busy}` 是
  * Esc / 点遮罩的同一套拦截（`parts.tsx` 的 `onRequestClose`），本文件不再自己 patch 关闭判断。
  *
- * 发送契约（2026-10-14 / 10-17 对已安装 desktop 0.2.0-rc.2 实测，来源：本机 dsh-story 头部注释）：
- *  - `InputActions = { captureInsertion(), insertText(text, span) → boolean, setDraft(text), …, submit() }`；
- *  - `insertText` 在「草稿版本变化 / adjudicating / submitting / 已卸载」时返回 false，**必须判返回值**；
+ * 发送契约（DSH 0.4.0-rc.1 源码核实）：
+ *  - `InputActions = { captureInsertion() → TokenSpan, insertText(text, span) → boolean, setDraft(text), …, submit() }`；
+ *  - 0.4 起 `insertText` 的 `span` 必填（实现读 `span.draftRev`）：草稿版本变化 / 冻结 / 已卸载时返回 false，
+ *    **必须判返回值**；每次尝试现抓 `captureInsertion()`，返回 false 时重抓快照只重试一次
+ *    （见 `./composer-insert` 的 `insertInstructionWithFreshSpan`）；
  *  - `submit()` 提交的是 `projection.clipboardText`，同一 tick 里 `insertText` 后紧跟 `submit()` 可靠；
  *  - `submit` **不在官方插件文档里**（只文档化 captureInsertion/insertText）→ 必须
  *    `typeof === 'function'` 防御 + 失败降级，绝不允许它把 slot 渲染或用户草稿搞坏。
@@ -45,6 +47,7 @@ import type { JSX } from 'react'
 
 import { armDistill, disarmDistill, errorText, fetchDistillFlow, fetchDistillState } from './api'
 import type { DistillKind } from './api'
+import { insertInstructionWithFreshSpan } from './composer-insert'
 import { IconClose, IconQuill } from './icons'
 import { T_EXIT, usePresence } from './motion'
 import { DialogLayerContext, Overlay, RequestCloseButton } from './parts'
@@ -177,9 +180,12 @@ export function useDistillOverlayOpen(): boolean {
   return open
 }
 
-/** dock 是否已拿到可用的输入框（决定面板按钮写「发送」还是「输入框未就绪」）。 */
+/**
+ * dock 是否已拿到 0.4 可用的输入框能力：write 入口 `insertText` 与必填 span 的来源
+ * `captureInsertion` 缺一不可（决定面板按钮写「发送」还是「输入框未就绪」）。
+ */
 export function composerReady(): boolean {
-  return actionFn('insertText') !== undefined
+  return actionFn('insertText') !== undefined && actionFn('captureInsertion') !== undefined
 }
 
 /** 订阅 composerReady() 的 React 版本（面板重渲染时才知道 dock 到位了）。 */
@@ -261,33 +267,20 @@ export async function sendDistillInstruction(instructionInput?: string): Promise
     return { ok: false, reason: 'no-dock', instruction }
   }
 
+  // DSH 0.4 的 insertText(text, span) 需要当场抓取的草稿版本快照；控制流抽到 composer-insert，
+  // 这里只把模块级 sink 上的宿主方法接进去（Node 侧对同一实现有契约自检）。
   const capture = actionFn('captureInsertion')
-  let span: unknown
-  if (capture !== undefined) {
-    try {
-      span = capture.call(sinkActions)
-    } catch (error) {
-      console.error('[ai-with-u] captureInsertion 失败，改用无 span 插入', error)
-      span = undefined
-    }
-  }
-
-  let inserted = false
-  try {
-    inserted = insertText.call(sinkActions, instruction, span) === true
-    // captureInsertion 给了 span 却没插进去：再试一次不带 span（不同宿主版本对 span 要求不同）
-    if (!inserted && span !== undefined && span !== null) {
-      inserted = insertText.call(sinkActions, instruction) === true
-    }
-  } catch (error) {
-    console.error('[ai-with-u] insertText 抛错', error)
-    inserted = false
-  }
+  const inserted = insertInstructionWithFreshSpan({
+    insertText: (text, span) => insertText.call(sinkActions, text, span) === true,
+    captureInsertion: capture === undefined ? undefined : () => capture.call(sinkActions),
+    onError: (message, error) => console.error(`[ai-with-u] ${message}`, error),
+  }, instruction)
   if (!inserted) {
     return { ok: false, reason: 'insert-failed', instruction }
   }
 
-  // 已知 phase 不干净（adjudicating / submitting）时 submit 会被宿主静默吞掉 —— 不要装作发出去了
+  // 已知 phase 不干净（0.4 起有 adjudicating / claimed / submitting / sending）时
+  // submit 不会按预期工作 —— 不要装作发出去了
   const phase = sinkInput?.phase
   if (phase !== undefined && phase !== 'plain') {
     return { ok: true, mode: 'filled', instruction, note: 'busy' }

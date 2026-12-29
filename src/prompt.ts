@@ -396,21 +396,30 @@ export interface SessionTarget {
 /**
  * 从 DSH 的 assembly 上下文里读会话 id（纯防御式，拿不到就返回 undefined）。
  *
- * `AssembleContext` 里 `agent`（以及同体的 `scope`）就是 Agent 对象；diagnostics 场景没有 agent，
+ * DSH 0.4 的 `AssembleContext` 以 `session` 为第一等字段（`agent` 仍可能是 Agent 对象，
+ * `scope` 仍可能是 Agent 对象）；diagnostics 场景两者都可能缺席，
  * 这时必须**退回全局**而不是抛错（类型注释原话：「absent on diagnostics」）。
+ * 顺序：agent.session → agent.id → context.session.id → scope.session.id → 自身 session.id → 自身 id。
+ * `scope` 只贡献它的 `session.id`，**不读 scope 自己的裸 id**（那可能只是某个非会话作用域对象的 id）。
  */
 export function readSessionId(source: unknown): string | undefined {
   if (typeof source !== 'object' || source === null) return undefined
   const record = source as Record<string, unknown>
-  const candidates: unknown[] = [record['agent'], record['scope'], record]
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'object' || candidate === null) continue
-    const item = candidate as Record<string, unknown>
+  const candidates: Array<{ value: unknown; allowOwnId: boolean }> = [
+    { value: record['agent'], allowOwnId: true },
+    { value: record['session'], allowOwnId: true },
+    { value: record['scope'], allowOwnId: false },
+    { value: record, allowOwnId: true },
+  ]
+  for (const { value, allowOwnId } of candidates) {
+    if (typeof value !== 'object' || value === null) continue
+    const item = value as Record<string, unknown>
     const session = item['session']
     if (typeof session === 'object' && session !== null) {
       const id = (session as Record<string, unknown>)['id']
       if (typeof id === 'string' && id.trim() !== '') return id.trim()
     }
+    if (!allowOwnId) continue
     const id = item['id']
     if (typeof id === 'string' && id.trim() !== '') return id.trim()
   }
@@ -493,11 +502,11 @@ export class PromptController {
   /** 缓存代际：只有最新一代的刷新结果才允许提交。 */
   private generation = 0
   /**
-   * 子代理会话判定（可选，由 index.ts 注入宿主 `agents.roots()` 判据）。
+   * 子代理会话判定（可选，由 index.ts 注入：session.header.origin + agents.get + subagents.rootOf）。
    *
    * 判定为子代理的会话在**注入侧**一律视为未启用（包括不回落全局人设/全局预设）：
    * 子代理 / 任务看板 / 定时任务跑的是工程会话，L0 + 纪律包会改写工程产出。
-   * 与写路径（`agents.roots()` 过滤会话写盘）共享同一判据，注入/写入不再不对称。
+   * 与写路径（同一判据过滤子代理会话）共享同一实现，注入/写入不再不对称。
    * 只影响渲染与预览；`characterForSession` 等工具决议路径不受影响。
    */
   private subAgentCheck?: (sessionId: string | undefined, assembly: unknown) => boolean
@@ -584,18 +593,23 @@ export class PromptController {
    * 返回四态（**故意不用布尔**，因为"判不了"必须能被当成一个独立结果上报）：
    *   - `'subagent'`：判定为子代理 → 调用方必须拒绝（不扮演，也不落全局）；
    *   - `'main'`：主会话 → 照常按会话决议走；
-   *   - `'unknown'`：装了判定器，但上下文里既没有 agent 也没有 sessionId，**判不了**
+   *   - `'unknown'`：装了判定器，但上下文里既没有 agent、session 也没有 sessionId，**判不了**
    *     → 调用方必须如实报告并给退化方案，不许静默按全局处理（那就是串台的来源）；
    *   - `'unavailable'`：判定器没注入（自检 / 无 agents 服务的宿主）→ 与注入侧同口径按主会话处理。
    */
   subAgentVerdict(assembly: unknown, sessionId?: string): 'subagent' | 'main' | 'unknown' | 'unavailable' {
     if (this.subAgentCheck === undefined) return 'unavailable'
-    const envelope = (assembly ?? null) as { agent?: unknown } | null
-    const agent = typeof envelope === 'object' && envelope !== null ? envelope.agent : undefined
+    const envelope = typeof assembly === 'object' && assembly !== null
+      ? assembly as { agent?: unknown; session?: unknown }
+      : undefined
+    const agent = envelope?.agent
+    const session = envelope?.session
     const hasAgent = typeof agent === 'object' && agent !== null
-    // 判定器判子代理靠的是 agent 本体或 sessionId 对账；两样都没有时它只会返回 false，
-    // 那个 false 是"没判"，不是"不是子代理"——必须区分开，否则守卫等于没有。
-    if (!hasAgent && (sessionId === undefined || sessionId.trim() === '')) return 'unknown'
+    const hasSession = typeof session === 'object' && session !== null
+    const hasSessionId = sessionId !== undefined && sessionId.trim() !== ''
+    // DSH 0.4 起 context.session 本身也是身份来源；有 agent / session / sessionId 任一即可判，
+    // 三样都没有时判定器只会回 false，那个 false 是"没判"而不是"不是子代理"。
+    if (!hasAgent && !hasSession && !hasSessionId) return 'unknown'
     // 判定器抛错按主会话（与 isSubAgentAssembly 同口径：宁可误注入，也不误吞主会话）
     return this.isSubAgentAssembly(assembly, sessionId) ? 'subagent' : 'main'
   }
@@ -833,8 +847,9 @@ export class PromptController {
    * 关掉之后由 `tavern.expandMacros` 负责：认识的展开、不认识的**原样保留**、绝不抛错。
    *
    * 🔵 **按会话隔离（A 方案）**：段是**全局注册一次**的，但每次都宿主都会把本次 assembly 的
-   * `AssembleContext`（`{ agent, scope: agent, signal? }`）传给 `text(context)`，
-   * 所以我们在这里读 `context.agent` 的 sessionId，按「会话绑定 > 全局启用」渲染对应角色。
+   * `AssembleContext`（0.4 为 `{ session?, scope?, signal? }`，agent-loop 另带可选 `agent`）
+   * 传给 `text(context)`，所以我们通过 `readSessionId(context)` 读会话 id（优先 session，
+   * 兼容旧版 agent），按「会话绑定 > 全局启用」渲染对应角色。
    * 两个会话各自组装各自拿到不同文本 —— 这是提示词级真隔离，不是障眼法。
    */
   install(): void {

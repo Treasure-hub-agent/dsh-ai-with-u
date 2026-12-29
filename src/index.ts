@@ -228,7 +228,7 @@ export function apply(context: Context): () => void {
    * 子代理 / 任务看板 / 定时会话都是独立 agent；它们的一轮对话不该写进
    * 用户角色的 session.json（否则 L1 的「上次聊到哪」会被无关内容污染）。
    *
-   * DSH 0.3.0-rc.1 的真实判据：
+   * DSH 0.4.0-rc.1 的真实判据（0.3 同样适用）：
    *   - `session.header.origin === 'subagent' / 'side'`（持久、无服务依赖）；
    *   - 或 `ctx.subagents.rootOf(agent) !== agent`（运行时所有权，覆盖派生 agent）。
    * 绝不调用 DSH 不存在的 `agents.roots()`——那会让守卫恒 fail-open。
@@ -250,15 +250,36 @@ export function apply(context: Context): () => void {
   }
 
   /**
+   * DSH 0.4 起 `AssembleContext` 把 `session` 作为第一等字段（`agent` 是可选扩展字段）。
+   * 只有 session 时沿用同一套子代理判据：先看持久化的 `header.origin`，
+   * 再按会话 id 从活 agent 注册表取回 agent、用 `subagents.rootOf` 校验。
+   */
+  const isSubAgentSession = (session: SessionLike | undefined): boolean => {
+    if (session === undefined) return false
+    const origin = session.header?.origin
+    if (origin === 'subagent' || origin === 'side') return true
+    const id = session.id
+    if (typeof id !== 'string' || id.trim() === '') return false
+    const agents = getService<{ get?: (id: string) => AgentLike | undefined }>('agents')
+    const live = agents?.get?.(id.trim())
+    return live === undefined ? false : isSubAgent(live)
+  }
+
+  /**
    * 注入侧 / 工具侧共用的子代理判定：
    *   - 带 agent 对象时直接用 {@link isSubAgent}；
+   *   - 只有 session 对象（0.4 的 assembly 上下文）时用 {@link isSubAgentSession}；
    *   - 只有 sessionId 时用活 agent 注册表按 id 找到它再判；
    *   - 找不到活 agent、且没有 agent 对象时（诊断等无会话组装）按主会话处理。
    */
   const isSubAgentAssembly = (sessionId: string | undefined, assembly: unknown): boolean => {
-    const obj = (assembly ?? null) as { agent?: unknown } | null
-    const agent = (typeof obj === 'object' && obj !== null ? obj.agent : undefined) as AgentLike | undefined
-    if (typeof agent === 'object' && agent !== null) return isSubAgent(agent)
+    const obj = (assembly ?? null) as { agent?: unknown; session?: unknown } | null
+    if (typeof obj === 'object' && obj !== null) {
+      const agent = obj.agent as AgentLike | undefined
+      if (typeof agent === 'object' && agent !== null) return isSubAgent(agent)
+      const session = obj.session as SessionLike | undefined
+      if (typeof session === 'object' && session !== null && isSubAgentSession(session)) return true
+    }
     if (sessionId === undefined || sessionId === '') return false
     const agents = getService<{ get?: (id: string) => AgentLike | undefined }>('agents')
     const live = agents?.get?.(sessionId)
@@ -500,19 +521,25 @@ export function apply(context: Context): () => void {
    * 组装前刷新（在 systemPrompt.assemble 的 waterfall 里调用）：
    * DSH 先组装 system prompt、再派发 agent/pre-step，pre-step 里再刷新已经晚了。
    * 这里还合并本轮刚被 inbox.claim 认领的用户原文（user/message 尚未写进 session 日志）。
+   *
+   * DSH 0.4 起上下文以 `session` 为稳定字段（`agent` 仍由 agent-loop 作为可选扩展字段提供），
+   * 所以这里只依赖 session 本体与 sessionId —— 不再要求上下文里必须有 agent。
    */
-  const refreshBeforeAssemble = async (agent: AgentLike | undefined, turn: number | undefined): Promise<void> => {
+  const refreshBeforeAssemble = async (
+    session: SessionLike | undefined,
+    sessionId: string | undefined,
+    turn: number | undefined,
+  ): Promise<void> => {
     const pc = prompt
-    if (pc === undefined || agent === undefined || isSubAgent(agent)) return
+    if (pc === undefined || session === undefined) return
     try {
-      const sessionId = sessionIdOfAgent(agent)
       if (pc.characterForSession(sessionId) === undefined) return
       const pending = sessionId === undefined ? undefined : pendingUserTexts.get(sessionId)
       const recentTexts = [
-        ...extractRecentTexts(agent.session),
+        ...extractRecentTexts(session),
         ...(pending === undefined ? [] : pending.texts),
       ]
-      const turnKey = turnKeyOf(agent, turn ?? pending?.turn)
+      const turnKey = turnKeyOf({ id: sessionId, session }, turn ?? pending?.turn)
       await pc.refresh(log, { recentTexts, turnKey, ...(sessionId === undefined ? {} : { sessionId }) })
     } catch (error) {
       log.error('组装前刷新提示词缓存失败：%s', error instanceof Error ? error.message : String(error))
@@ -560,16 +587,21 @@ export function apply(context: Context): () => void {
     // 本轮用户消息里的世界书关键词和时间差才能进入本轮提示词。
     const disposeAssemble = on('system-prompt/assemble', (async (
       _assembly: unknown,
-      context: { agent?: AgentLike } | undefined,
+      context: { agent?: AgentLike; session?: SessionLike } | undefined,
       next: () => Promise<unknown>,
     ) => {
+      // 0.4 的 AssembleContext 以 session 为第一等字段；agent 仍由 agent-loop 作为可选扩展字段传入。
+      // 两个来源都认，优先用 agent 的完整判据，缺失时用 session 走同一套子代理判据。
       const agent = context?.agent
-      if (agent !== undefined && !isSubAgent(agent)) {
-        await refreshBeforeAssemble(agent, undefined)
+      const session = context?.session ?? agent?.session
+      const sessionId = sessionIdOfAgent(agent) ?? session?.id
+      const subAgent = agent !== undefined ? isSubAgent(agent) : isSubAgentSession(session)
+      if (!subAgent && session !== undefined) {
+        await refreshBeforeAssemble(session, sessionId, undefined)
       }
       const result = await next()
-      if (agent !== undefined && !isSubAgent(agent) && prompt !== undefined) {
-        const snap = prompt.preview(sessionIdOfAgent(agent))
+      if (!subAgent && session !== undefined && prompt !== undefined) {
+        const snap = prompt.preview(sessionId)
         const texts = new Map(snap.segments.map(seg => [seg.id, seg.text]))
         const sections = (result as { sections?: Array<{ name?: string; text?: string }> } | undefined)?.sections
         if (Array.isArray(sections)) {
